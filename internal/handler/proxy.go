@@ -44,7 +44,7 @@ func (h *Handler) ProxyDownload(c *gin.Context) {
 		return
 	}
 
-	if !validatePathScope(claims.ScopePath, filePath) {
+	if !validatePathScope(claims.ScopePath, claims.SelectedItems, filePath) {
 		c.JSON(http.StatusForbidden, gin.H{"code": 403, "message": "access denied"})
 		return
 	}

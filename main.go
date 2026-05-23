@@ -43,6 +43,9 @@ func main() {
 		gin.SetMode(gin.ReleaseMode)
 	}
 	r := gin.Default()
+	if err := r.SetTrustedProxies(nil); err != nil {
+		panic("failed to configure trusted proxies: " + err.Error())
+	}
 
 	// API routes
 	api := r.Group("/api")
@@ -74,6 +77,7 @@ func main() {
 			admin.GET("/collections/:id/submissions", h.CollectionSubmissions)
 
 			admin.GET("/dirs", h.ListDirs)
+			admin.GET("/files", h.ListFiles)
 		}
 
 		// Public share & collect routes

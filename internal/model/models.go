@@ -4,6 +4,7 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -11,6 +12,7 @@ type ShareLink struct {
 	ID            uint       `gorm:"primaryKey" json:"id"`
 	Code          string     `gorm:"uniqueIndex;size:64;not null" json:"code"`
 	Path          string     `gorm:"not null" json:"path"`
+	SelectedItems StringList `gorm:"type:text" json:"selected_items,omitempty"`
 	PasswordHash  string     `gorm:"size:255" json:"-"`
 	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
 	Enabled       bool       `gorm:"default:true" json:"enabled"`
@@ -19,13 +21,15 @@ type ShareLink struct {
 }
 
 type CollectionLink struct {
-	ID         uint       `gorm:"primaryKey" json:"id"`
-	Code       string     `gorm:"uniqueIndex;size:64;not null" json:"code"`
-	TargetPath string     `gorm:"not null" json:"target_path"`
-	Deadline   *time.Time `json:"deadline,omitempty"`
-	FormFields FormFields `gorm:"type:text" json:"form_fields,omitempty"`
-	Enabled    bool       `gorm:"default:true" json:"enabled"`
-	CreatedAt  time.Time  `json:"created_at"`
+	ID          uint       `gorm:"primaryKey" json:"id"`
+	Code        string     `gorm:"uniqueIndex;size:64;not null" json:"code"`
+	TargetPath  string     `gorm:"not null" json:"target_path"`
+	Deadline    *time.Time `json:"deadline,omitempty"`
+	FormFields  FormFields `gorm:"type:text" json:"form_fields,omitempty"`
+	MaxFileSize int64      `gorm:"default:0" json:"max_file_size"`
+	AllowFolder bool       `gorm:"default:false" json:"allow_folder"`
+	Enabled     bool       `gorm:"default:true" json:"enabled"`
+	CreatedAt   time.Time  `json:"created_at"`
 }
 
 type CollectionFormField struct {
@@ -104,6 +108,46 @@ func (d *FormData) Scan(value interface{}) error {
 		return nil
 	}
 	return json.Unmarshal(data, d)
+}
+
+type StringList []string
+
+func (s StringList) Value() (driver.Value, error) {
+	if s == nil {
+		return nil, nil
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		return nil, err
+	}
+	return string(b), nil
+}
+
+func (s *StringList) Scan(value interface{}) error {
+	if value == nil {
+		*s = nil
+		return nil
+	}
+
+	var data []byte
+	switch v := value.(type) {
+	case []byte:
+		data = v
+	case string:
+		data = []byte(v)
+	default:
+		return fmt.Errorf("unsupported StringList value type %T", value)
+	}
+
+	if len(data) == 0 {
+		*s = nil
+		return nil
+	}
+	if strings.TrimSpace(string(data)) == "" {
+		*s = nil
+		return nil
+	}
+	return json.Unmarshal(data, s)
 }
 
 type Submission struct {

@@ -28,9 +28,10 @@ type Handler struct {
 // --- TempToken for share password verification ---
 
 type TempTokenClaims struct {
-	ShareCode string `json:"sc"`
-	ScopePath string `json:"sp"`
-	Exp       int64  `json:"exp"`
+	ShareCode     string   `json:"sc"`
+	ScopePath     string   `json:"sp"`
+	SelectedItems []string `json:"si,omitempty"`
+	Exp           int64    `json:"exp"`
 }
 
 type TempTokenManager struct {
@@ -45,11 +46,12 @@ func NewTempTokenManager() *TempTokenManager {
 	return &TempTokenManager{secret: secret}
 }
 
-func (m *TempTokenManager) Create(shareCode, scopePath string, ttl time.Duration) string {
+func (m *TempTokenManager) Create(shareCode, scopePath string, selectedItems []string, ttl time.Duration) string {
 	claims := TempTokenClaims{
-		ShareCode: shareCode,
-		ScopePath: scopePath,
-		Exp:       time.Now().Add(ttl).Unix(),
+		ShareCode:     shareCode,
+		ScopePath:     scopePath,
+		SelectedItems: selectedItems,
+		Exp:           time.Now().Add(ttl).Unix(),
 	}
 	payload, _ := json.Marshal(claims)
 	mac := hmacSHA256(m.secret, payload)
@@ -94,21 +96,37 @@ func hmacSHA256(secret, data []byte) []byte {
 	return mac.Sum(nil)
 }
 
-// validatePathScope checks that requestPath is within scopePath.
-// Both are normalized to absolute paths before comparison.
-func validatePathScope(scopePath, requestPath string) bool {
+// validatePathScope checks that requestPath is accessible within the given scope.
+// If selectedItems is non-empty, the first path segment after scopePath must be
+// in selectedItems (enforcing the virtual-directory filter).
+func validatePathScope(scopePath string, selectedItems []string, requestPath string) bool {
 	scope := path.Clean("/" + scopePath)
 	reqPath := path.Clean("/" + requestPath)
-
-	if scope == "/" {
-		return true
-	}
 
 	if reqPath == scope {
 		return true
 	}
 
-	return strings.HasPrefix(reqPath, scope+"/")
+	if scope != "/" && !strings.HasPrefix(reqPath, scope+"/") {
+		return false
+	}
+
+	if len(selectedItems) == 0 {
+		return true
+	}
+
+	rel := strings.TrimPrefix(reqPath, "/")
+	if scope != "/" {
+		rel = strings.TrimPrefix(reqPath, scope+"/")
+	}
+	firstSeg := strings.SplitN(rel, "/", 2)[0]
+
+	for _, item := range selectedItems {
+		if item == firstSeg {
+			return true
+		}
+	}
+	return false
 }
 
 // generateCode creates a secure random alphanumeric code (nanoid-style).

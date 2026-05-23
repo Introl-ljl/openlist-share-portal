@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"log"
 	"net/http"
 	"strconv"
@@ -14,15 +15,36 @@ import (
 // --- Shares CRUD ---
 
 type createShareRequest struct {
-	Path      string     `json:"path" binding:"required"`
-	Password  string     `json:"password"`
-	ExpiresAt *time.Time `json:"expires_at"`
+	Path          string     `json:"path" binding:"required"`
+	SelectedItems []string   `json:"selected_items"`
+	Password      string     `json:"password"`
+	ExpiresAt     *time.Time `json:"expires_at"`
 }
 
 type updateShareRequest struct {
-	Path      *string    `json:"path"`
-	Password  *string    `json:"password"`
-	ExpiresAt *time.Time `json:"expires_at"`
+	Path      *string      `json:"path"`
+	Password  *string      `json:"password"`
+	ExpiresAt optionalTime `json:"expires_at"`
+}
+
+type optionalTime struct {
+	Value *time.Time
+	Set   bool
+}
+
+func (t *optionalTime) UnmarshalJSON(data []byte) error {
+	t.Set = true
+	if string(data) == "null" {
+		t.Value = nil
+		return nil
+	}
+
+	var value time.Time
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	t.Value = &value
+	return nil
 }
 
 func (h *Handler) ListShares(c *gin.Context) {
@@ -56,10 +78,11 @@ func (h *Handler) CreateShare(c *gin.Context) {
 	}
 
 	share := model.ShareLink{
-		Code:      generateCode(12),
-		Path:      req.Path,
-		ExpiresAt: req.ExpiresAt,
-		Enabled:   true,
+		Code:          generateCode(12),
+		Path:          req.Path,
+		SelectedItems: req.SelectedItems,
+		ExpiresAt:     req.ExpiresAt,
+		Enabled:       true,
 	}
 
 	if req.Password != "" {
@@ -112,7 +135,9 @@ func (h *Handler) UpdateShare(c *gin.Context) {
 			}
 		}
 	}
-	updates["expires_at"] = req.ExpiresAt
+	if req.ExpiresAt.Set {
+		updates["expires_at"] = req.ExpiresAt.Value
+	}
 
 	if err := h.DB.Model(&share).Updates(updates).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "failed to update share"})
@@ -185,15 +210,19 @@ func (h *Handler) ShareStats(c *gin.Context) {
 // --- Collections CRUD ---
 
 type createCollectionRequest struct {
-	TargetPath string           `json:"target_path" binding:"required"`
-	Deadline   *time.Time       `json:"deadline"`
-	FormFields model.FormFields `json:"form_fields"`
+	TargetPath  string           `json:"target_path" binding:"required"`
+	Deadline    *time.Time       `json:"deadline"`
+	FormFields  model.FormFields `json:"form_fields"`
+	MaxFileSize int64            `json:"max_file_size"`
+	AllowFolder bool             `json:"allow_folder"`
 }
 
 type updateCollectionRequest struct {
-	TargetPath *string           `json:"target_path"`
-	Deadline   *time.Time        `json:"deadline"`
-	FormFields *model.FormFields `json:"form_fields"`
+	TargetPath  *string           `json:"target_path"`
+	Deadline    optionalTime      `json:"deadline"`
+	FormFields  *model.FormFields `json:"form_fields"`
+	MaxFileSize *int64            `json:"max_file_size"`
+	AllowFolder *bool             `json:"allow_folder"`
 }
 
 func (h *Handler) ListCollections(c *gin.Context) {
@@ -249,11 +278,13 @@ func (h *Handler) CreateCollection(c *gin.Context) {
 	}
 
 	coll := model.CollectionLink{
-		Code:       generateCode(12),
-		TargetPath: req.TargetPath,
-		Deadline:   req.Deadline,
-		FormFields: formFields,
-		Enabled:    true,
+		Code:        generateCode(12),
+		TargetPath:  req.TargetPath,
+		Deadline:    req.Deadline,
+		FormFields:  formFields,
+		MaxFileSize: req.MaxFileSize,
+		AllowFolder: req.AllowFolder,
+		Enabled:     true,
 	}
 
 	if err := h.DB.Create(&coll).Error; err != nil {
@@ -287,7 +318,9 @@ func (h *Handler) UpdateCollection(c *gin.Context) {
 	if req.TargetPath != nil {
 		updates["target_path"] = *req.TargetPath
 	}
-	updates["deadline"] = req.Deadline
+	if req.Deadline.Set {
+		updates["deadline"] = req.Deadline.Value
+	}
 	if req.FormFields != nil {
 		formFields, err := normalizeCollectionFormFields(*req.FormFields)
 		if err != nil {
@@ -295,6 +328,12 @@ func (h *Handler) UpdateCollection(c *gin.Context) {
 			return
 		}
 		updates["form_fields"] = formFields
+	}
+	if req.MaxFileSize != nil {
+		updates["max_file_size"] = *req.MaxFileSize
+	}
+	if req.AllowFolder != nil {
+		updates["allow_folder"] = *req.AllowFolder
 	}
 
 	if err := h.DB.Model(&coll).Updates(updates).Error; err != nil {
@@ -391,6 +430,24 @@ func (h *Handler) ListDirs(c *gin.Context) {
 	data, err := h.OLClient.ListDirs(path)
 	if err != nil {
 		log.Printf("[ListDirs] error: %v", err)
+		c.JSON(http.StatusBadGateway, gin.H{"code": 502, "message": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"code": 200, "message": "success", "data": data})
+}
+
+// --- Files proxy ---
+
+func (h *Handler) ListFiles(c *gin.Context) {
+	path := c.Query("path")
+	if path == "" {
+		path = "/"
+	}
+
+	data, err := h.OLClient.ListFiles(path, "", 0, 0)
+	if err != nil {
+		log.Printf("[ListFiles] error: %v", err)
 		c.JSON(http.StatusBadGateway, gin.H{"code": 502, "message": err.Error()})
 		return
 	}

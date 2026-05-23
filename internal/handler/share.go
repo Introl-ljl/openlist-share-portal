@@ -2,10 +2,12 @@ package handler
 
 import (
 	"net/http"
+	"path"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/introl/openlist-ext-web/internal/model"
+	"github.com/introl/openlist-ext-web/internal/openlist"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -22,14 +24,15 @@ func (h *Handler) GetShare(c *gin.Context) {
 	expired := share.ExpiresAt != nil && share.ExpiresAt.Before(time.Now())
 
 	resp := gin.H{
-		"path":        share.Path,
-		"has_password": hasPassword,
-		"enabled":     share.Enabled && !expired,
-		"expired":     expired,
+		"path":           share.Path,
+		"selected_items": share.SelectedItems,
+		"has_password":   hasPassword,
+		"enabled":        share.Enabled && !expired,
+		"expired":        expired,
 	}
 
 	if !hasPassword && share.Enabled && !expired {
-		token := h.TempTokenMgr.Create(share.Code, share.Path, 15*time.Minute)
+		token := h.TempTokenMgr.Create(share.Code, share.Path, share.SelectedItems, 15*time.Minute)
 		resp["token"] = token
 	}
 
@@ -70,7 +73,7 @@ func (h *Handler) VerifyShare(c *gin.Context) {
 		return
 	}
 
-	token := h.TempTokenMgr.Create(share.Code, share.Path, 15*time.Minute)
+	token := h.TempTokenMgr.Create(share.Code, share.Path, share.SelectedItems, 15*time.Minute)
 	c.JSON(http.StatusOK, gin.H{"code": 200, "message": "success", "data": gin.H{"token": token}})
 }
 
@@ -106,7 +109,7 @@ func (h *Handler) ListShareFiles(c *gin.Context) {
 		return
 	}
 
-	if !validatePathScope(claims.ScopePath, reqPath) {
+	if !validatePathScope(claims.ScopePath, claims.SelectedItems, reqPath) {
 		c.JSON(http.StatusForbidden, gin.H{"code": 403, "message": "access denied"})
 		return
 	}
@@ -115,6 +118,22 @@ func (h *Handler) ListShareFiles(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"code": 502, "message": "failed to list files"})
 		return
+	}
+
+	// Filter by selected_items at the virtual root level
+	if len(claims.SelectedItems) > 0 && path.Clean("/"+reqPath) == path.Clean("/"+claims.ScopePath) {
+		selectedSet := make(map[string]bool, len(claims.SelectedItems))
+		for _, item := range claims.SelectedItems {
+			selectedSet[item] = true
+		}
+		filtered := make([]openlist.FileItem, 0, len(data.Content))
+		for _, item := range data.Content {
+			if selectedSet[item.Name] {
+				filtered = append(filtered, item)
+			}
+		}
+		data.Content = filtered
+		data.Total = len(filtered)
 	}
 
 	c.JSON(http.StatusOK, gin.H{"code": 200, "message": "success", "data": data})
@@ -153,7 +172,7 @@ func (h *Handler) GetShareFile(c *gin.Context) {
 		return
 	}
 
-	if !validatePathScope(claims.ScopePath, reqPath) {
+	if !validatePathScope(claims.ScopePath, claims.SelectedItems, reqPath) {
 		c.JSON(http.StatusForbidden, gin.H{"code": 403, "message": "access denied"})
 		return
 	}

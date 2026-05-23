@@ -30,10 +30,7 @@ func (l *LoginRateLimiter) getLimiter(ip string) *rate.Limiter {
 func LoginRateLimit() gin.HandlerFunc {
 	limiter := NewLoginRateLimiter()
 	return func(c *gin.Context) {
-		ip := c.GetHeader("X-Forwarded-For")
-		if ip == "" {
-			ip = c.ClientIP()
-		}
+		ip := c.ClientIP()
 		if !limiter.getLimiter(ip).Allow() {
 			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
 				"code":    429,

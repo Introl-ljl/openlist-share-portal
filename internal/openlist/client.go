@@ -8,6 +8,8 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -283,46 +285,78 @@ func (c *Client) ListDirs(path string) ([]DirItem, error) {
 	if err := decodeResponse(resp, &data); err != nil {
 		return nil, err
 	}
+	if data == nil {
+		return []DirItem{}, nil
+	}
 	return data, nil
 }
 
-func (c *Client) FormUpload(filePath, targetDir string, fileContent []byte, fileName string) error {
-	var buf bytes.Buffer
-	w := multipart.NewWriter(&buf)
+func (c *Client) FormUploadReader(targetDir, fileName string, fileContent io.ReadSeeker) error {
+	for attempt := 0; attempt < 2; attempt++ {
+		if _, err := fileContent.Seek(0, io.SeekStart); err != nil {
+			return fmt.Errorf("seek upload content: %w", err)
+		}
 
-	fw, err := w.CreateFormFile("file", fileName)
-	if err != nil {
-		return fmt.Errorf("create form file: %w", err)
-	}
-	if _, err := fw.Write(fileContent); err != nil {
-		return fmt.Errorf("write file content: %w", err)
-	}
-	if err := w.Close(); err != nil {
-		return fmt.Errorf("close multipart writer: %w", err)
+		unauthorized, err := c.formUploadReaderOnce(targetDir, fileName, fileContent)
+		if !unauthorized {
+			return err
+		}
+
+		if refreshErr := c.lazyRefresh(); refreshErr != nil {
+			return fmt.Errorf("auth refresh failed: %w", refreshErr)
+		}
 	}
 
-	req, err := http.NewRequest("PUT", c.baseURL+"/api/fs/form", &buf)
+	return fmt.Errorf("upload failed after auth refresh")
+}
+
+func (c *Client) formUploadReaderOnce(targetDir, fileName string, fileContent io.Reader) (bool, error) {
+	pr, pw := io.Pipe()
+	w := multipart.NewWriter(pw)
+	writeErrCh := make(chan error, 1)
+
+	go func() {
+		fw, err := w.CreateFormFile("file", filepath.Base(fileName))
+		if err == nil {
+			_, err = io.Copy(fw, fileContent)
+		}
+		if closeErr := w.Close(); err == nil {
+			err = closeErr
+		}
+
+		if err != nil {
+			_ = pw.CloseWithError(err)
+			writeErrCh <- err
+			return
+		}
+		writeErrCh <- pw.Close()
+	}()
+
+	req, err := http.NewRequest("PUT", c.baseURL+"/api/fs/form", pr)
 	if err != nil {
-		return fmt.Errorf("create upload request: %w", err)
+		_ = pr.CloseWithError(err)
+		return false, fmt.Errorf("create upload request: %w", err)
 	}
 	req.Header.Set("Content-Type", w.FormDataContentType())
-	req.Header.Set("File-Path", targetDir+"/"+fileName)
+	req.Header.Set("File-Path", path.Join(targetDir, fileName))
 	if jwt := c.GetJWT(); jwt != "" {
 		req.Header.Set("Authorization", jwt)
 	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("upload request failed: %w", err)
+		_ = pr.CloseWithError(err)
+		<-writeErrCh
+		return false, fmt.Errorf("upload request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
+	writeErr := <-writeErrCh
 	if resp.StatusCode == http.StatusUnauthorized {
-		resp.Body.Close()
-		if refreshErr := c.lazyRefresh(); refreshErr != nil {
-			return fmt.Errorf("auth refresh failed: %w", refreshErr)
-		}
-		return c.FormUpload(filePath, targetDir, fileContent, fileName)
+		return true, nil
+	}
+	if writeErr != nil {
+		return false, fmt.Errorf("write upload content: %w", writeErr)
 	}
 
 	var result struct {
@@ -331,7 +365,7 @@ func (c *Client) FormUpload(filePath, targetDir string, fileContent []byte, file
 	bodyBytes, _ := io.ReadAll(resp.Body)
 	json.Unmarshal(bodyBytes, &result)
 	if result.Code != 200 {
-		return fmt.Errorf("upload failed (code=%d)", result.Code)
+		return false, fmt.Errorf("upload failed (code=%d)", result.Code)
 	}
-	return nil
+	return false, nil
 }

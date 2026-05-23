@@ -1,8 +1,8 @@
 package handler
 
 import (
-	"io"
 	"net/http"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -27,6 +27,8 @@ func (h *Handler) GetCollection(c *gin.Context) {
 		"target_path":     coll.TargetPath,
 		"deadline":        coll.Deadline,
 		"form_fields":     collectionFormFields(coll.FormFields),
+		"max_file_size":   coll.MaxFileSize,
+		"allow_folder":    coll.AllowFolder,
 		"deadline_passed": deadlinePassed,
 		"open":            open,
 		"enabled":         coll.Enabled,
@@ -52,8 +54,18 @@ func (h *Handler) SubmitToCollection(c *gin.Context) {
 		return
 	}
 
-	// Parse multipart form with size limit
-	if err := c.Request.ParseMultipartForm(h.Cfg.MaxUploadSize); err != nil {
+	maxFileSize := h.Cfg.MaxUploadSize
+	if coll.MaxFileSize > 0 {
+		maxFileSize = coll.MaxFileSize
+	}
+
+	parseMemory := maxFileSize
+	const multipartMemoryLimit = 32 << 20
+	if parseMemory > multipartMemoryLimit {
+		parseMemory = multipartMemoryLimit
+	}
+
+	if err := c.Request.ParseMultipartForm(parseMemory); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "file too large or invalid form"})
 		return
 	}
@@ -94,60 +106,160 @@ func (h *Handler) SubmitToCollection(c *gin.Context) {
 	submitterName := formData["submitter_name"]
 	submitterID := formData["submitter_id"]
 
-	file, header, err := c.Request.FormFile("file")
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "file is required"})
-		return
-	}
-	defer file.Close()
+	if coll.AllowFolder {
+		form, err := c.MultipartForm()
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "invalid form data"})
+			return
+		}
+		files := form.File["files"]
+		if len(files) == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "at least one file is required"})
+			return
+		}
 
-	originalName := filepath.Base(header.Filename)
-	if originalName == "." || originalName == "/" {
-		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "invalid file name"})
-		return
-	}
+		var totalSize int64
+		for _, fh := range files {
+			totalSize += fh.Size
+		}
+		if totalSize > maxFileSize {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "total file size exceeds maximum upload size"})
+			return
+		}
 
-	storedName := originalName
-	if len(filenameParts) > 0 {
-		storedName = strings.Join(filenameParts, "_") + "_" + originalName
-	}
+		var uploadedNames []string
+		submittedPaths := form.Value["paths"]
+		if len(submittedPaths) > 0 && len(submittedPaths) != len(files) {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "file paths do not match uploaded files"})
+			return
+		}
 
-	fileContent, err := io.ReadAll(file)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "failed to read file"})
-		return
-	}
+		for _, fh := range files {
+			f, err := fh.Open()
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "failed to read file"})
+				return
+			}
 
-	if int64(len(fileContent)) > h.Cfg.MaxUploadSize {
-		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "file exceeds maximum upload size"})
-		return
-	}
+			pathValue := ""
+			if len(submittedPaths) > 0 {
+				pathValue = submittedPaths[len(uploadedNames)]
+			}
+			relativePath, ok := cleanCollectionUploadPath(fh.Filename, pathValue)
+			if !ok {
+				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "invalid file path"})
+				return
+			}
 
-	if err := h.OLClient.FormUpload(storedName, coll.TargetPath, fileContent, storedName); err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"code": 502, "message": "failed to upload file"})
-		return
-	}
+			storedName := relativePath
+			if len(filenameParts) > 0 {
+				storedName = strings.Join(filenameParts, "_") + "_" + relativePath
+			}
 
-	submission := model.Submission{
-		CollectionLinkID: coll.ID,
-		SubmitterName:    submitterName,
-		SubmitterID:      submitterID,
-		FormData:         formData,
-		FileName:         storedName,
-		FileSize:         int64(len(fileContent)),
-	}
-	if err := h.DB.Create(&submission).Error; err != nil {
-		// File was uploaded but we failed to record — log it
+			if err := h.OLClient.FormUploadReader(coll.TargetPath, storedName, f); err != nil {
+				f.Close()
+				c.JSON(http.StatusBadGateway, gin.H{"code": 502, "message": "failed to upload file"})
+				return
+			}
+			f.Close()
+			uploadedNames = append(uploadedNames, storedName)
+		}
+
+		submission := model.Submission{
+			CollectionLinkID: coll.ID,
+			SubmitterName:    submitterName,
+			SubmitterID:      submitterID,
+			FormData:         formData,
+			FileName:         strings.Join(uploadedNames, ", "),
+			FileSize:         totalSize,
+		}
+		if err := h.DB.Create(&submission).Error; err != nil {
+			c.JSON(http.StatusOK, gin.H{"code": 200, "message": "success", "data": gin.H{
+				"success":    true,
+				"file_names": uploadedNames,
+				"warning":    "submission recorded with errors",
+			}})
+			return
+		}
+
+		c.JSON(http.StatusOK, gin.H{"code": 200, "message": "success", "data": gin.H{
+			"success":    true,
+			"file_names": uploadedNames,
+		}})
+	} else {
+		file, header, err := c.Request.FormFile("file")
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "file is required"})
+			return
+		}
+		defer file.Close()
+
+		originalName := filepath.Base(header.Filename)
+		if originalName == "." || originalName == "/" {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "invalid file name"})
+			return
+		}
+
+		storedName := originalName
+		if len(filenameParts) > 0 {
+			storedName = strings.Join(filenameParts, "_") + "_" + originalName
+		}
+
+		if header.Size > maxFileSize {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": "file exceeds maximum upload size"})
+			return
+		}
+
+		if err := h.OLClient.FormUploadReader(coll.TargetPath, storedName, file); err != nil {
+			c.JSON(http.StatusBadGateway, gin.H{"code": 502, "message": "failed to upload file"})
+			return
+		}
+
+		submission := model.Submission{
+			CollectionLinkID: coll.ID,
+			SubmitterName:    submitterName,
+			SubmitterID:      submitterID,
+			FormData:         formData,
+			FileName:         storedName,
+			FileSize:         header.Size,
+		}
+		if err := h.DB.Create(&submission).Error; err != nil {
+			c.JSON(http.StatusOK, gin.H{"code": 200, "message": "success", "data": gin.H{
+				"success":   true,
+				"file_name": storedName,
+				"warning":   "submission recorded with errors",
+			}})
+			return
+		}
+
 		c.JSON(http.StatusOK, gin.H{"code": 200, "message": "success", "data": gin.H{
 			"success":   true,
 			"file_name": storedName,
-			"warning":   "submission recorded with errors",
 		}})
-		return
+	}
+}
+
+func cleanCollectionUploadPath(filename, submittedPath string) (string, bool) {
+	candidate := submittedPath
+	if candidate == "" {
+		candidate = filename
+	}
+	candidate = strings.ReplaceAll(candidate, "\\", "/")
+
+	if candidate == "" || path.IsAbs(candidate) || strings.Contains(candidate, "\x00") {
+		return "", false
 	}
 
-	c.JSON(http.StatusOK, gin.H{"code": 200, "message": "success", "data": gin.H{
-		"success":   true,
-		"file_name": storedName,
-	}})
+	segments := strings.Split(candidate, "/")
+	for _, segment := range segments {
+		if segment == "" || segment == "." || segment == ".." {
+			return "", false
+		}
+	}
+
+	cleaned := path.Clean(candidate)
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return "", false
+	}
+	return cleaned, true
 }
