@@ -1,0 +1,73 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * {
+    border-color: theme('colors.border');
+  }
+
+  body {
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  input[type="text"],
+  input[type="password"],
+  input[type="datetime-local"] {
+    @apply h-10 w-full rounded-md border border-border bg-white px-3 text-sm
+      placeholder:text-neutral-400
+      focus:outline-none focus:ring-2 focus:ring-neutral-900/10 focus:border-neutral-400
+      disabled:cursor-not-allowed disabled:opacity-50 disabled:bg-neutral-50
+      transition-all duration-150;
+  }
+}
+
+@layer components {
+  .btn-primary {
+    @apply inline-flex items-center justify-center h-10 px-4 text-sm font-medium
+      bg-neutral-900 text-white rounded-md
+      hover:bg-neutral-800 active:bg-neutral-700
+      disabled:opacity-50 disabled:pointer-events-none
+      transition-colors duration-150;
+  }
+
+  .btn-secondary {
+    @apply inline-flex items-center justify-center h-10 px-4 text-sm font-medium
+      bg-white text-neutral-900 border border-border rounded-md
+      hover:bg-neutral-50 active:bg-neutral-100
+      disabled:opacity-50 disabled:pointer-events-none
+      transition-colors duration-150;
+  }
+
+  .btn-ghost {
+    @apply inline-flex items-center justify-center h-9 px-3 text-sm font-medium
+      text-neutral-600 rounded-md
+      hover:bg-neutral-100 hover:text-neutral-900
+      transition-colors duration-150;
+  }
+
+  .btn-danger {
+    @apply inline-flex items-center justify-center h-8 px-3 text-xs font-medium
+      text-red-600 rounded-md
+      hover:bg-red-50 hover:text-red-700
+      transition-colors duration-150;
+  }
+
+  .card {
+    @apply bg-white border border-border rounded-lg shadow-card;
+  }
+
+  .badge {
+    @apply inline-flex items-center h-6 px-2 text-xs font-medium rounded-full;
+  }
+
+  .badge-active {
+    @apply badge bg-neutral-900 text-white;
+  }
+
+  .badge-inactive {
+    @apply badge bg-neutral-100 text-neutral-500;
+  }
+}

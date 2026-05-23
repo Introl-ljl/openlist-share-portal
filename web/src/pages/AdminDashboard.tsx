@@ -1,0 +1,829 @@
+import { useState, useEffect, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { api, ApiError } from '../api/client';
+import PathPicker from '../components/PathPicker';
+
+// --- Types ---
+
+interface ShareLink {
+  id: number;
+  code: string;
+  path: string;
+  has_password: boolean;
+  expires_at: string | null;
+  enabled: boolean;
+  download_count: number;
+  created_at: string;
+}
+
+interface CollectionLink {
+  id: number;
+  code: string;
+  target_path: string;
+  deadline: string;
+  form_fields?: CollectionFormField[];
+  enabled: boolean;
+  submission_count: number;
+  created_at: string;
+}
+
+interface CollectionFormField {
+  key: string;
+  label: string;
+  required: boolean;
+}
+
+interface Submission {
+  id: number;
+  submitter_name: string;
+  submitter_id: string;
+  form_data?: Record<string, string>;
+  file_name: string;
+  file_size: number;
+  submitted_at: string;
+}
+
+interface MeResponse {
+  logged_in: boolean;
+  username?: string;
+}
+
+// --- Helpers ---
+
+function formatDate(d: string | null): string {
+  if (!d) return '-';
+  try {
+    const date = new Date(d);
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    const hour = String(date.getHours()).padStart(2, '0');
+    const min = String(date.getMinutes()).padStart(2, '0');
+    return `${year}-${month}-${day} ${hour}:${min}`;
+  } catch {
+    return d;
+  }
+}
+
+function formatSize(bytes: number): string {
+  if (!bytes) return '-';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let i = 0;
+  let size = bytes;
+  while (size >= 1024 && i < units.length - 1) {
+    size /= 1024;
+    i++;
+  }
+  return `${size.toFixed(i > 0 ? 1 : 0)} ${units[i]}`;
+}
+
+const BASE_URL = window.location.origin;
+
+function toRFC3339(datetimeLocal: string): string {
+  return new Date(datetimeLocal).toISOString();
+}
+
+function makeFieldKey(label: string, index: number): string {
+  const key = label
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return key || `field_${index + 1}`;
+}
+
+async function copyToClipboard(text: string): Promise<boolean> {
+  if (navigator.clipboard) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {}
+  }
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.style.position = 'fixed';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  textarea.select();
+  const ok = document.execCommand('copy');
+  document.body.removeChild(textarea);
+  return ok;
+}
+
+// --- Modal ---
+
+function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 animate-fade-in">
+      <div className="fixed inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
+      <div className="relative bg-white rounded-lg shadow-modal max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 animate-slide-up">
+        <div className="flex items-center justify-between mb-5">
+          <h2 className="text-base font-semibold text-neutral-900">{title}</h2>
+          <button onClick={onClose} className="w-8 h-8 rounded-md flex items-center justify-center text-neutral-400 hover:text-neutral-900 hover:bg-neutral-100 transition-colors">
+            <i className="fa-solid fa-xmark" />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+// --- PLACEHOLDER_CREATE_SHARE ---
+
+function CreateShareDialog({ onClose, onCreated }: { onClose: () => void; onCreated?: () => void }) {
+  const [step, setStep] = useState<'path' | 'options'>('path');
+  const [selectedPath, setSelectedPath] = useState('/');
+  const [password, setPassword] = useState('');
+  const [expiresAt, setExpiresAt] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [createdUrl, setCreatedUrl] = useState('');
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleSelectPath = (path: string) => {
+    setSelectedPath(path);
+    setStep('options');
+  };
+
+  const handleCreate = async () => {
+    setError('');
+    setCreating(true);
+    try {
+      const body: Record<string, unknown> = { path: selectedPath };
+      if (password.trim()) body.password = password.trim();
+      if (expiresAt) body.expires_at = toRFC3339(expiresAt);
+
+      const result = await api.post<{ code: string }>('/api/admin/shares', body);
+      setCreatedUrl(`${BASE_URL}/s/${result.code}`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : '创建失败');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleCreatedClose = () => {
+    onClose();
+    onCreated?.();
+  };
+
+  if (createdUrl) {
+    return (
+      <Modal title="创建成功" onClose={handleCreatedClose}>
+        <div className="text-center py-4">
+          <div className="w-12 h-12 mx-auto rounded-full bg-neutral-900 flex items-center justify-center mb-4">
+            <i className="fa-solid fa-check text-white" />
+          </div>
+          <label className="block text-sm font-medium text-neutral-700 mb-2">分享链接</label>
+          <div className="flex items-center gap-2">
+            <input
+              readOnly
+              value={createdUrl}
+              className="flex-1 !bg-neutral-50 !border-border text-sm"
+              onClick={(e) => (e.target as HTMLInputElement).select()}
+            />
+            <button
+              onClick={async () => { setCopied(await copyToClipboard(createdUrl)); setTimeout(() => setCopied(false), 1500); }}
+              className="btn-primary"
+            >
+              <i className={`fa-solid ${copied ? 'fa-check' : 'fa-copy'} mr-1.5`} />{copied ? '已复制' : '复制'}
+            </button>
+          </div>
+          <button onClick={handleCreatedClose} className="mt-4 text-sm text-neutral-500 hover:text-neutral-700 transition-colors">
+            关闭
+          </button>
+        </div>
+      </Modal>
+    );
+  }
+
+  if (step === 'path') {
+    return (
+      <Modal title="选择分享目录" onClose={onClose}>
+        <PathPicker onSelect={handleSelectPath} selectedPath={selectedPath} />
+      </Modal>
+    );
+  }
+
+  return (
+    <Modal title="分享设置" onClose={onClose}>
+      <div className="space-y-4">
+        <div>
+          <label className="block text-sm font-medium text-neutral-700 mb-1.5">目录路径</label>
+          <div className="text-sm text-neutral-900 bg-neutral-50 rounded-md px-3 py-2 border border-border font-mono">{selectedPath}</div>
+        </div>
+
+        <div>
+          <label className="block text-sm font-medium text-neutral-700 mb-1.5">
+            密码 <span className="text-neutral-400 font-normal">(可选)</span>
+          </label>
+          <input
+            type="text"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="留空则无需密码"
+          />
+        </div>
+
+        <div>
+          <label className="block text-sm font-medium text-neutral-700 mb-1.5">
+            过期时间 <span className="text-neutral-400 font-normal">(可选)</span>
+          </label>
+          <input
+            type="datetime-local"
+            value={expiresAt}
+            onChange={(e) => setExpiresAt(e.target.value)}
+          />
+        </div>
+
+        {error && (
+          <div className="flex items-center gap-2 text-sm text-red-600 bg-red-50 border border-red-100 rounded-md px-3 py-2">
+            <i className="fa-solid fa-circle-exclamation text-xs" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        <div className="flex justify-end gap-3 pt-2">
+          <button onClick={() => setStep('path')} className="btn-ghost">
+            <i className="fa-solid fa-arrow-left mr-1.5" />返回
+          </button>
+          <button onClick={handleCreate} disabled={creating} className="btn-primary">
+            {creating ? <><i className="fa-solid fa-spinner fa-spin mr-2" />创建中</> : '创建'}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+// --- PLACEHOLDER_CREATE_COLLECTION ---
+
+function CreateCollectionDialog({ onClose, onCreated }: { onClose: () => void; onCreated?: () => void }) {
+  const [step, setStep] = useState<'path' | 'options'>('path');
+  const [selectedPath, setSelectedPath] = useState('/');
+  const [deadline, setDeadline] = useState('');
+  const [formFields, setFormFields] = useState<CollectionFormField[]>([]);
+  const [creating, setCreating] = useState(false);
+  const [createdUrl, setCreatedUrl] = useState('');
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleSelectPath = (path: string) => {
+    setSelectedPath(path);
+    setStep('options');
+  };
+
+  const handleCreate = async () => {
+    if (!deadline) return;
+    const normalizedFields = formFields
+      .map((field, index) => ({
+        key: makeFieldKey(field.key || field.label, index),
+        label: field.label.trim(),
+        required: field.required,
+      }))
+      .filter(field => field.label);
+    setError('');
+    setCreating(true);
+    try {
+      const result = await api.post<{ code: string }>('/api/admin/collections', {
+        target_path: selectedPath,
+        deadline: toRFC3339(deadline),
+        form_fields: normalizedFields,
+      });
+      setCreatedUrl(`${BASE_URL}/c/${result.code}`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : '创建失败');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleCreatedClose = () => {
+    onClose();
+    onCreated?.();
+  };
+
+  const updateFormField = (index: number, patch: Partial<CollectionFormField>) => {
+    setFormFields(prev => prev.map((field, i) => i === index ? { ...field, ...patch } : field));
+  };
+
+  const addFormField = () => {
+    setFormFields(prev => [...prev, { key: `field_${prev.length + 1}`, label: '', required: true }]);
+  };
+
+  const removeFormField = (index: number) => {
+    setFormFields(prev => prev.filter((_, i) => i !== index));
+  };
+
+  if (createdUrl) {
+    return (
+      <Modal title="创建成功" onClose={handleCreatedClose}>
+        <div className="text-center py-4">
+          <div className="w-12 h-12 mx-auto rounded-full bg-neutral-900 flex items-center justify-center mb-4">
+            <i className="fa-solid fa-check text-white" />
+          </div>
+          <label className="block text-sm font-medium text-neutral-700 mb-2">收集链接</label>
+          <div className="flex items-center gap-2">
+            <input
+              readOnly
+              value={createdUrl}
+              className="flex-1 !bg-neutral-50 !border-border text-sm"
+              onClick={(e) => (e.target as HTMLInputElement).select()}
+            />
+            <button
+              onClick={async () => { setCopied(await copyToClipboard(createdUrl)); setTimeout(() => setCopied(false), 1500); }}
+              className="btn-primary"
+            >
+              <i className={`fa-solid ${copied ? 'fa-check' : 'fa-copy'} mr-1.5`} />{copied ? '已复制' : '复制'}
+            </button>
+          </div>
+          <button onClick={handleCreatedClose} className="mt-4 text-sm text-neutral-500 hover:text-neutral-700 transition-colors">
+            关闭
+          </button>
+        </div>
+      </Modal>
+    );
+  }
+
+  if (step === 'path') {
+    return (
+      <Modal title="选择收集目录" onClose={onClose}>
+        <PathPicker onSelect={handleSelectPath} selectedPath={selectedPath} />
+      </Modal>
+    );
+  }
+
+  return (
+    <Modal title="收集设置" onClose={onClose}>
+      <div className="space-y-4">
+        <div>
+          <label className="block text-sm font-medium text-neutral-700 mb-1.5">目标目录</label>
+          <div className="text-sm text-neutral-900 bg-neutral-50 rounded-md px-3 py-2 border border-border font-mono">{selectedPath}</div>
+        </div>
+
+        <div>
+          <label className="block text-sm font-medium text-neutral-700 mb-1.5">截止时间</label>
+          <input
+            type="datetime-local"
+            value={deadline}
+            onChange={(e) => setDeadline(e.target.value)}
+          />
+        </div>
+
+        <div>
+          <div className="flex items-center justify-between mb-2">
+            <label className="block text-sm font-medium text-neutral-700">填写信息</label>
+            <button type="button" onClick={addFormField} className="btn-ghost text-xs h-7 px-2">
+              <i className="fa-solid fa-plus mr-1" />添加字段
+            </button>
+          </div>
+          <div className="space-y-2">
+            {formFields.length === 0 && (
+              <p className="text-sm text-neutral-400 bg-neutral-50 rounded-md px-3 py-2 border border-border">不需要填写额外信息</p>
+            )}
+            {formFields.map((field, index) => (
+              <div key={index} className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={field.label}
+                  onChange={(e) => updateFormField(index, { label: e.target.value, key: makeFieldKey(e.target.value, index) })}
+                  placeholder="字段名称"
+                  className="flex-1"
+                />
+                <label className="flex items-center gap-1.5 text-sm text-neutral-600 whitespace-nowrap cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={field.required}
+                    onChange={(e) => updateFormField(index, { required: e.target.checked })}
+                    className="w-4 h-4 rounded border-neutral-300 text-neutral-900 focus:ring-neutral-900/20"
+                  />
+                  必填
+                </label>
+                <button type="button" onClick={() => removeFormField(index)} className="btn-danger h-8 px-2">
+                  <i className="fa-solid fa-trash-can" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {error && (
+          <div className="flex items-center gap-2 text-sm text-red-600 bg-red-50 border border-red-100 rounded-md px-3 py-2">
+            <i className="fa-solid fa-circle-exclamation text-xs" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        <div className="flex justify-end gap-3 pt-2">
+          <button onClick={() => setStep('path')} className="btn-ghost">
+            <i className="fa-solid fa-arrow-left mr-1.5" />返回
+          </button>
+          <button onClick={handleCreate} disabled={creating || !deadline} className="btn-primary">
+            {creating ? <><i className="fa-solid fa-spinner fa-spin mr-2" />创建中</> : '创建'}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+// --- PLACEHOLDER_SUBMISSIONS_DRAWER ---
+
+function SubmissionsDrawer({ collection, onClose }: { collection: CollectionLink; onClose: () => void }) {
+  const [submissions, setSubmissions] = useState<Submission[]>([]);
+  const [loading, setLoading] = useState(true);
+  const fields = collection.form_fields || [];
+
+  useEffect(() => {
+    setLoading(true);
+    api.get<{ content: Submission[] }>(`/api/admin/collections/${collection.id}/submissions`)
+      .then((result) => setSubmissions(result.content || []))
+      .catch(() => setSubmissions([]))
+      .finally(() => setLoading(false));
+  }, [collection.id]);
+
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end animate-fade-in">
+      <div className="fixed inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
+      <div className="relative bg-white shadow-modal w-full max-w-lg overflow-y-auto animate-slide-right">
+        <div className="sticky top-0 bg-white border-b border-border px-6 py-4 flex items-center justify-between z-10">
+          <h2 className="text-base font-semibold text-neutral-900">提交记录</h2>
+          <button onClick={onClose} className="w-8 h-8 rounded-md flex items-center justify-center text-neutral-400 hover:text-neutral-900 hover:bg-neutral-100 transition-colors">
+            <i className="fa-solid fa-xmark" />
+          </button>
+        </div>
+
+        <div className="p-6">
+          {loading ? (
+            <div className="flex justify-center py-12">
+              <i className="fa-solid fa-spinner fa-spin text-neutral-400" />
+            </div>
+          ) : submissions.length === 0 ? (
+            <div className="text-center py-12">
+              <i className="fa-regular fa-inbox text-3xl text-neutral-300 mb-3" />
+              <p className="text-sm text-neutral-400">暂无提交</p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {submissions.map((s) => (
+                <div key={s.id} className="border border-border rounded-lg p-4 hover:shadow-card transition-shadow">
+                  <div className="flex items-center gap-2 mb-2">
+                    <i className="fa-solid fa-file text-xs text-neutral-400" />
+                    <p className="font-medium text-sm text-neutral-900 truncate">{s.file_name}</p>
+                  </div>
+                  <div className="text-xs text-neutral-500 space-y-1">
+                    {fields.map((field) => (
+                      <p key={field.key}>
+                        <span className="text-neutral-400">{field.label}:</span>{' '}
+                        {s.form_data?.[field.key] || (field.key === 'submitter_name' ? s.submitter_name : field.key === 'submitter_id' ? s.submitter_id : '-')}
+                      </p>
+                    ))}
+                    <p><span className="text-neutral-400">大小:</span> {formatSize(s.file_size)}</p>
+                    <p><span className="text-neutral-400">时间:</span> {formatDate(s.submitted_at)}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// --- PLACEHOLDER_TABLES ---
+
+function ShareTable({ links, onRefresh }: { links: ShareLink[]; onRefresh: () => void }) {
+  const [toggling, setToggling] = useState<number | null>(null);
+
+  const handleToggle = async (id: number) => {
+    setToggling(id);
+    try {
+      await api.post(`/api/admin/shares/${id}/toggle`);
+      onRefresh();
+    } catch {
+      // ignore
+    } finally {
+      setToggling(null);
+    }
+  };
+
+  const handleDelete = async (id: number) => {
+    if (!confirm('确定删除此分享链接？')) return;
+    try {
+      await api.delete(`/api/admin/shares/${id}`);
+      onRefresh();
+    } catch {
+      // ignore
+    }
+  };
+
+  if (links.length === 0) {
+    return (
+      <div className="text-center py-16">
+        <i className="fa-regular fa-share-from-square text-3xl text-neutral-300 mb-3" />
+        <p className="text-sm text-neutral-400">暂无分享链接</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="border-b border-border text-left">
+            <th className="pb-3 pr-4 font-medium text-neutral-500 text-xs uppercase tracking-wider">路径</th>
+            <th className="pb-3 pr-4 font-medium text-neutral-500 text-xs uppercase tracking-wider">密码</th>
+            <th className="pb-3 pr-4 font-medium text-neutral-500 text-xs uppercase tracking-wider">过期</th>
+            <th className="pb-3 pr-4 font-medium text-neutral-500 text-xs uppercase tracking-wider">状态</th>
+            <th className="pb-3 pr-4 font-medium text-neutral-500 text-xs uppercase tracking-wider">下载</th>
+            <th className="pb-3 font-medium text-neutral-500 text-xs uppercase tracking-wider">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {links.map((link) => (
+            <tr key={link.id} className="border-b border-border/50 hover:bg-neutral-50 transition-colors">
+              <td className="py-3 pr-4 max-w-[200px]">
+                <p className="truncate font-medium text-neutral-900 font-mono text-xs" title={link.path}>{link.path}</p>
+                <p className="text-xs text-neutral-400 mt-0.5 font-mono">{link.code}</p>
+              </td>
+              <td className="py-3 pr-4">
+                {link.has_password ? (
+                  <span className="text-neutral-600"><i className="fa-solid fa-lock text-xs mr-1" />有</span>
+                ) : (
+                  <span className="text-neutral-400">-</span>
+                )}
+              </td>
+              <td className="py-3 pr-4 text-neutral-500 tabular-nums">{formatDate(link.expires_at)}</td>
+              <td className="py-3 pr-4">
+                <button
+                  onClick={() => handleToggle(link.id)}
+                  disabled={toggling === link.id}
+                  className={link.enabled ? 'badge-active' : 'badge-inactive'}
+                >
+                  {toggling === link.id ? <i className="fa-solid fa-spinner fa-spin" /> : link.enabled ? '启用' : '禁用'}
+                </button>
+              </td>
+              <td className="py-3 pr-4 text-neutral-500 tabular-nums">{link.download_count}</td>
+              <td className="py-3">
+                <button onClick={() => handleDelete(link.id)} className="btn-danger">
+                  <i className="fa-solid fa-trash-can mr-1" />删除
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// --- PLACEHOLDER_COLLECTION_TABLE ---
+
+function CollectionTable({ links, onRefresh }: { links: CollectionLink[]; onRefresh: () => void }) {
+  const [toggling, setToggling] = useState<number | null>(null);
+  const [selectedCollection, setSelectedCollection] = useState<CollectionLink | null>(null);
+
+  const handleToggle = async (id: number) => {
+    setToggling(id);
+    try {
+      await api.post(`/api/admin/collections/${id}/toggle`);
+      onRefresh();
+    } catch {
+      // ignore
+    } finally {
+      setToggling(null);
+    }
+  };
+
+  const handleDelete = async (id: number) => {
+    if (!confirm('确定删除此收集链接？')) return;
+    try {
+      await api.delete(`/api/admin/collections/${id}`);
+      onRefresh();
+    } catch {
+      // ignore
+    }
+  };
+
+  if (links.length === 0) {
+    return (
+      <div className="text-center py-16">
+        <i className="fa-regular fa-inbox text-3xl text-neutral-300 mb-3" />
+        <p className="text-sm text-neutral-400">暂无收集链接</p>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b border-border text-left">
+              <th className="pb-3 pr-4 font-medium text-neutral-500 text-xs uppercase tracking-wider">目标目录</th>
+              <th className="pb-3 pr-4 font-medium text-neutral-500 text-xs uppercase tracking-wider">截止时间</th>
+              <th className="pb-3 pr-4 font-medium text-neutral-500 text-xs uppercase tracking-wider">状态</th>
+              <th className="pb-3 pr-4 font-medium text-neutral-500 text-xs uppercase tracking-wider">提交数</th>
+              <th className="pb-3 font-medium text-neutral-500 text-xs uppercase tracking-wider">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            {links.map((link) => (
+              <tr
+                key={link.id}
+                className="border-b border-border/50 hover:bg-neutral-50 transition-colors cursor-pointer"
+                onClick={() => setSelectedCollection(link)}
+              >
+                <td className="py-3 pr-4 max-w-[200px]">
+                  <p className="truncate font-medium text-neutral-900 font-mono text-xs" title={link.target_path}>{link.target_path}</p>
+                  <p className="text-xs text-neutral-400 mt-0.5 font-mono">{link.code}</p>
+                </td>
+                <td className="py-3 pr-4 text-neutral-500 tabular-nums">{formatDate(link.deadline)}</td>
+                <td className="py-3 pr-4">
+                  <button
+                    onClick={(e) => { e.stopPropagation(); handleToggle(link.id); }}
+                    disabled={toggling === link.id}
+                    className={link.enabled ? 'badge-active' : 'badge-inactive'}
+                  >
+                    {toggling === link.id ? <i className="fa-solid fa-spinner fa-spin" /> : link.enabled ? '启用' : '禁用'}
+                  </button>
+                </td>
+                <td className="py-3 pr-4 text-neutral-500 tabular-nums">{link.submission_count}</td>
+                <td className="py-3">
+                  <button
+                    onClick={(e) => { e.stopPropagation(); handleDelete(link.id); }}
+                    className="btn-danger"
+                  >
+                    <i className="fa-solid fa-trash-can mr-1" />删除
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {selectedCollection && (
+        <SubmissionsDrawer
+          collection={selectedCollection}
+          onClose={() => setSelectedCollection(null)}
+        />
+      )}
+    </>
+  );
+}
+
+// --- PLACEHOLDER_DASHBOARD ---
+
+type Tab = 'shares' | 'collections';
+
+export default function AdminDashboard() {
+  const navigate = useNavigate();
+  const [authChecking, setAuthChecking] = useState(true);
+  const [username, setUsername] = useState('');
+  const [tab, setTab] = useState<Tab>('shares');
+  const [shareLinks, setShareLinks] = useState<ShareLink[]>([]);
+  const [collectionLinks, setCollectionLinks] = useState<CollectionLink[]>([]);
+  const [showCreateShare, setShowCreateShare] = useState(false);
+  const [showCreateCollection, setShowCreateCollection] = useState(false);
+
+  useEffect(() => {
+    api.get<MeResponse>('/api/admin/me')
+      .then((res) => {
+        if (!res.logged_in) {
+          navigate('/admin/login', { replace: true });
+        } else {
+          if (res.username) setUsername(res.username);
+          setAuthChecking(false);
+        }
+      })
+      .catch(() => {
+        navigate('/admin/login', { replace: true });
+      });
+  }, [navigate]);
+
+  const loadShares = useCallback(() => {
+    api.get<ShareLink[]>('/api/admin/shares')
+      .then((result) => setShareLinks(result || []))
+      .catch(() => setShareLinks([]));
+  }, []);
+
+  const loadCollections = useCallback(() => {
+    api.get<CollectionLink[]>('/api/admin/collections')
+      .then((result) => setCollectionLinks(result || []))
+      .catch(() => setCollectionLinks([]));
+  }, []);
+
+  useEffect(() => {
+    if (!authChecking) {
+      loadShares();
+      loadCollections();
+    }
+  }, [authChecking, loadShares, loadCollections]);
+
+  const handleLogout = async () => {
+    try {
+      await api.post('/api/admin/logout');
+    } catch {
+      // ignore
+    }
+    navigate('/admin/login', { replace: true });
+  };
+
+  if (authChecking) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <i className="fa-solid fa-spinner fa-spin text-xl text-neutral-400" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-surface">
+      <header className="bg-white border-b border-border sticky top-0 z-30">
+        <div className="max-w-6xl mx-auto px-4 h-14 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-7 h-7 rounded-md bg-neutral-900 flex items-center justify-center">
+              <i className="fa-solid fa-terminal text-white text-xs" />
+            </div>
+            <h1 className="text-sm font-semibold text-neutral-900">OpenList</h1>
+          </div>
+          <div className="flex items-center gap-4">
+            {username && (
+              <span className="text-sm text-neutral-500">
+                <i className="fa-regular fa-user mr-1.5" />{username}
+              </span>
+            )}
+            <button onClick={handleLogout} className="btn-ghost text-xs h-8">
+              <i className="fa-solid fa-arrow-right-from-bracket mr-1.5" />退出
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div className="max-w-6xl mx-auto px-4 py-6 animate-fade-in">
+        <div className="flex items-center gap-1 mb-6 border-b border-border">
+          <button
+            onClick={() => setTab('shares')}
+            className={`px-4 py-2.5 text-sm font-medium border-b-2 transition-colors -mb-px ${
+              tab === 'shares'
+                ? 'border-neutral-900 text-neutral-900'
+                : 'border-transparent text-neutral-500 hover:text-neutral-700'
+            }`}
+          >
+            <i className="fa-solid fa-share-nodes mr-2" />分享链接
+          </button>
+          <button
+            onClick={() => setTab('collections')}
+            className={`px-4 py-2.5 text-sm font-medium border-b-2 transition-colors -mb-px ${
+              tab === 'collections'
+                ? 'border-neutral-900 text-neutral-900'
+                : 'border-transparent text-neutral-500 hover:text-neutral-700'
+            }`}
+          >
+            <i className="fa-solid fa-inbox mr-2" />收集链接
+          </button>
+        </div>
+
+        <div className="card p-6">
+          {tab === 'shares' ? (
+            <>
+              <div className="flex items-center justify-between mb-5">
+                <h2 className="text-sm font-semibold text-neutral-900">分享链接</h2>
+                <button onClick={() => setShowCreateShare(true)} className="btn-primary h-9 text-xs">
+                  <i className="fa-solid fa-plus mr-1.5" />创建
+                </button>
+              </div>
+              <ShareTable links={shareLinks} onRefresh={loadShares} />
+            </>
+          ) : (
+            <>
+              <div className="flex items-center justify-between mb-5">
+                <h2 className="text-sm font-semibold text-neutral-900">收集链接</h2>
+                <button onClick={() => setShowCreateCollection(true)} className="btn-primary h-9 text-xs">
+                  <i className="fa-solid fa-plus mr-1.5" />创建
+                </button>
+              </div>
+              <CollectionTable links={collectionLinks} onRefresh={loadCollections} />
+            </>
+          )}
+        </div>
+      </div>
+
+      {showCreateShare && (
+        <CreateShareDialog
+          onClose={() => setShowCreateShare(false)}
+          onCreated={loadShares}
+        />
+      )}
+      {showCreateCollection && (
+        <CreateCollectionDialog
+          onClose={() => setShowCreateCollection(false)}
+          onCreated={loadCollections}
+        />
+      )}
+    </div>
+  );
+}

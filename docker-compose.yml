@@ -1,0 +1,40 @@
+services:
+  openlist:
+    image: openlistteam/openlist:latest
+    restart: unless-stopped
+    volumes:
+      - openlist-data:/opt/openlist/data
+    ports:
+      - '5244:5244'
+    environment:
+      - UMASK=022
+      - TZ=Asia/Shanghai
+    networks:
+      - ext-web-net
+
+  ext-web:
+    build: .
+    restart: unless-stopped
+    ports:
+      - '5245:8080'
+    environment:
+      - OPENLIST_URL=http://openlist:5244
+      - OPENLIST_PUBLIC_URL=http://localhost:5244
+      - DB_PATH=/data/ext-web.db
+      - PORT=8080
+      - MAX_UPLOAD_SIZE=524288000
+      - JWT_REFRESH_INTERVAL=24h
+    volumes:
+      - ext-web-data:/data
+    depends_on:
+      - openlist
+    networks:
+      - ext-web-net
+
+volumes:
+  openlist-data:
+  ext-web-data:
+
+networks:
+  ext-web-net:
+    driver: bridge

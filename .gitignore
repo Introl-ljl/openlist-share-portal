@@ -1,0 +1,35 @@
+# Binaries
+ext-web
+
+# Dependencies
+web/node_modules/
+
+# Build output
+web/dist/
+
+# Database
+*.db
+*.db-shm
+*.db-wal
+
+# Environment
+.env
+.env.local
+
+# IDE / Editor
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local docker-compose override
+docker-compose.local.yml
+
+# Tool config
+.agents/
+.codex/
+.omc/
