@@ -10,6 +10,8 @@ interface FileListProps {
   onNavigate: (path: string) => void;
   onDownload: (path: string) => void;
   currentPath: string;
+  selectedItems: Set<string>;
+  onSelectionChange: (selected: Set<string>) => void;
 }
 
 function formatSize(bytes: number): string {
@@ -56,7 +58,33 @@ function getFileIcon(name: string): string {
   return map[ext] || 'fa-file';
 }
 
-export default function FileList({ files, onNavigate, onDownload, currentPath }: FileListProps) {
+export default function FileList({ files, onNavigate, onDownload, currentPath, selectedItems, onSelectionChange }: FileListProps) {
+  const allNames = files.map((f) => f.name);
+  const allSelected = files.length > 0 && allNames.every((n) => selectedItems.has(n));
+  const someSelected = files.some((f) => selectedItems.has(f.name));
+
+  const toggleItem = (name: string) => {
+    const next = new Set(selectedItems);
+    if (next.has(name)) {
+      next.delete(name);
+    } else {
+      next.add(name);
+    }
+    onSelectionChange(next);
+  };
+
+  const toggleSelectAll = () => {
+    if (allSelected) {
+      const next = new Set(selectedItems);
+      for (const n of allNames) next.delete(n);
+      onSelectionChange(next);
+    } else {
+      const next = new Set(selectedItems);
+      for (const n of allNames) next.add(n);
+      onSelectionChange(next);
+    }
+  };
+
   if (files.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center py-20 text-neutral-400">
@@ -67,45 +95,87 @@ export default function FileList({ files, onNavigate, onDownload, currentPath }:
   }
 
   return (
-    <div className="divide-y divide-border">
-      {files.map((file) => {
-        const fullPath = currentPath === '/'
-          ? '/' + file.name
-          : currentPath + '/' + file.name;
+    <div>
+      <div className="flex items-center gap-2 px-4 py-2 border-b border-border bg-neutral-50">
+        <label className="flex items-center gap-2 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={allSelected}
+            ref={(el) => {
+              if (el) el.indeterminate = someSelected && !allSelected;
+            }}
+            onChange={toggleSelectAll}
+            className="w-4 h-4 rounded border-neutral-300 text-neutral-900 focus:ring-neutral-900/20"
+          />
+          <span className="text-xs text-neutral-500">
+            {someSelected ? `已选 ${selectedItems.size} 项` : '全选'}
+          </span>
+        </label>
+      </div>
 
-        if (file.is_dir) {
+      <div className="divide-y divide-border">
+        {files.map((file) => {
+          const fullPath = currentPath === '/'
+            ? '/' + file.name
+            : currentPath + '/' + file.name;
+          const checked = selectedItems.has(file.name);
+
+          if (file.is_dir) {
+            return (
+              <div
+                key={fullPath}
+                className="flex items-center gap-3 px-4 py-3 hover:bg-neutral-50 transition-colors group"
+              >
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() => toggleItem(file.name)}
+                  className="w-4 h-4 rounded border-neutral-300 text-neutral-900 focus:ring-neutral-900/20 shrink-0"
+                />
+                <i className="fa-solid fa-folder text-neutral-400 group-hover:text-neutral-900 transition-colors w-5 text-center" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium text-neutral-900 truncate">{file.name}</p>
+                </div>
+                <span className="text-xs text-neutral-400">{formatDate(file.modified)}</span>
+                <button
+                  onClick={() => onNavigate(fullPath)}
+                  className="shrink-0 w-7 h-7 flex items-center justify-center rounded-md text-neutral-300 hover:text-neutral-900 hover:bg-neutral-100 transition-colors"
+                  title="进入目录"
+                >
+                  <i className="fa-solid fa-chevron-right text-[10px]" />
+                </button>
+              </div>
+            );
+          }
+
           return (
-            <button
+            <div
               key={fullPath}
-              onClick={() => onNavigate(fullPath)}
-              className="w-full flex items-center gap-3 px-4 py-3 text-left hover:bg-neutral-50 transition-colors group"
+              className="flex items-center gap-3 px-4 py-3 hover:bg-neutral-50 transition-colors group"
             >
-              <i className="fa-solid fa-folder text-neutral-400 group-hover:text-neutral-900 transition-colors w-5 text-center" />
+              <input
+                type="checkbox"
+                checked={checked}
+                onChange={() => toggleItem(file.name)}
+                className="w-4 h-4 rounded border-neutral-300 text-neutral-900 focus:ring-neutral-900/20 shrink-0"
+              />
+              <i className={`fa-solid ${getFileIcon(file.name)} text-neutral-400 w-5 text-center`} />
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-medium text-neutral-900 truncate">{file.name}</p>
               </div>
-              <span className="text-xs text-neutral-400">{formatDate(file.modified)}</span>
-              <i className="fa-solid fa-chevron-right text-[10px] text-neutral-300 group-hover:text-neutral-500 transition-colors" />
-            </button>
-          );
-        }
-
-        return (
-          <button
-            key={fullPath}
-            onClick={() => onDownload(fullPath)}
-            className="w-full flex items-center gap-3 px-4 py-3 text-left hover:bg-neutral-50 transition-colors group"
-          >
-            <i className={`fa-solid ${getFileIcon(file.name)} text-neutral-400 w-5 text-center`} />
-            <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium text-neutral-900 truncate">{file.name}</p>
+              <span className="text-xs text-neutral-400 tabular-nums">{formatSize(file.size)}</span>
+              <span className="text-xs text-neutral-300 hidden sm:inline">{formatDate(file.modified)}</span>
+              <button
+                onClick={() => onDownload(fullPath)}
+                className="shrink-0 w-7 h-7 flex items-center justify-center rounded-md text-neutral-300 hover:text-neutral-900 hover:bg-neutral-100 transition-colors"
+                title="下载"
+              >
+                <i className="fa-solid fa-download text-xs" />
+              </button>
             </div>
-            <span className="text-xs text-neutral-400 tabular-nums">{formatSize(file.size)}</span>
-            <span className="text-xs text-neutral-300 hidden sm:inline">{formatDate(file.modified)}</span>
-            <i className="fa-solid fa-download text-xs text-neutral-300 group-hover:text-neutral-900 transition-colors" />
-          </button>
-        );
-      })}
+          );
+        })}
+      </div>
     </div>
   );
 }

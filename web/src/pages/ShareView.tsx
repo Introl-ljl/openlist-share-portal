@@ -37,6 +37,7 @@ export default function ShareView() {
   const [files, setFiles] = useState<FileEntry[]>([]);
   const [shareName, setShareName] = useState('');
   const [loadingFiles, setLoadingFiles] = useState(false);
+  const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set());
 
   const normalizePath = useCallback((path: string) => {
     if (!path) return '/';
@@ -104,6 +105,7 @@ export default function ShareView() {
   useEffect(() => {
     if (pageState.type === 'browser' && token) {
       loadFiles(currentPath, token);
+      setSelectedItems(new Set());
     }
   }, [pageState.type, token, currentPath, loadFiles]);
 
@@ -118,6 +120,22 @@ export default function ShareView() {
     const params = new URLSearchParams({ share: code, path: filePath });
     params.set('token', token);
     window.location.href = `/api/proxy/download?${params.toString()}`;
+  };
+
+  const handleBatchDownload = () => {
+    if (!code || !token || selectedItems.size === 0) return;
+    const params = new URLSearchParams();
+    params.set('share', code);
+    params.set('token', token);
+    for (const name of selectedItems) {
+      const fullPath = currentPath === '/' ? '/' + name : currentPath + '/' + name;
+      params.append('paths', fullPath);
+    }
+    window.location.href = `/api/proxy/download/batch?${params.toString()}`;
+  };
+
+  const handleSelectionChange = (next: Set<string>) => {
+    setSelectedItems(next);
   };
 
   if (pageState.type === 'loading') {
@@ -187,10 +205,35 @@ export default function ShareView() {
               onNavigate={handleNavigate}
               onDownload={handleDownload}
               currentPath={currentPath}
+              selectedItems={selectedItems}
+              onSelectionChange={handleSelectionChange}
             />
           )}
         </div>
       </div>
+
+      {selectedItems.size > 0 && (
+        <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-border shadow-lg animate-fade-in z-50">
+          <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between">
+            <span className="text-sm text-neutral-600">已选择 {selectedItems.size} 项</span>
+            <div className="flex items-center gap-3">
+              <button
+                onClick={() => setSelectedItems(new Set())}
+                className="text-sm px-4 py-2 rounded-lg border border-border text-neutral-600 hover:bg-neutral-50 transition-colors"
+              >
+                取消选择
+              </button>
+              <button
+                onClick={handleBatchDownload}
+                className="text-sm px-4 py-2 rounded-lg bg-neutral-900 text-white hover:bg-neutral-800 transition-colors flex items-center gap-2"
+              >
+                <i className="fa-solid fa-download text-xs" />
+                打包下载
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

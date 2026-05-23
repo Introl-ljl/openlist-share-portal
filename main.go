@@ -90,6 +90,7 @@ func main() {
 		api.POST("/collect/:code/submit", h.SubmitToCollection)
 
 		api.GET("/proxy/download", h.ProxyDownload)
+		api.GET("/proxy/download/batch", h.BatchDownload)
 	}
 
 	// SPA serving
