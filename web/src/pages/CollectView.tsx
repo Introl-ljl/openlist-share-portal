@@ -7,6 +7,8 @@ interface CollectInfo {
   target_path: string;
   deadline: string;
   form_fields: CollectionFormField[];
+  max_file_size: number;
+  allow_folder: boolean;
   deadline_passed: boolean;
   open: boolean;
   enabled: boolean;
@@ -22,7 +24,7 @@ type PageState =
   | { type: 'loading' }
   | { type: 'error'; message: string }
   | { type: 'expired'; name: string; deadline: string }
-  | { type: 'form'; name: string; deadline: string; fields: CollectionFormField[] }
+  | { type: 'form'; name: string; deadline: string; fields: CollectionFormField[]; maxFileSize: number; allowFolder: boolean }
   | { type: 'success'; fileName: string; name: string };
 
 export default function CollectView() {
@@ -42,6 +44,8 @@ export default function CollectView() {
             name: info.target_path,
             deadline: info.deadline,
             fields: info.form_fields || [],
+            maxFileSize: info.max_file_size || 0,
+            allowFolder: info.allow_folder || false,
           });
         }
       })
@@ -141,7 +145,7 @@ export default function CollectView() {
         </div>
 
         <div className="card p-6">
-          <SubmitForm collectCode={code!} fields={pageState.fields} onSuccess={handleSuccess} />
+          <SubmitForm collectCode={code!} fields={pageState.fields} maxFileSize={pageState.maxFileSize} allowFolder={pageState.allowFolder} onSuccess={handleSuccess} />
         </div>
       </div>
     </div>

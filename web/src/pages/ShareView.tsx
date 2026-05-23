@@ -7,6 +7,7 @@ import PasswordGate from '../components/PasswordGate';
 
 interface ShareInfo {
   path: string;
+  selected_items?: string[] | null;
   has_password: boolean;
   enabled: boolean;
   expired: boolean;

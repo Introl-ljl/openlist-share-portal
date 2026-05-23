@@ -4,6 +4,8 @@ import { ApiError } from '../api/client';
 interface SubmitFormProps {
   collectCode: string;
   fields: CollectionFormField[];
+  maxFileSize: number;
+  allowFolder: boolean;
   onSuccess: (fileName: string) => void;
 }
 
@@ -13,41 +15,134 @@ interface CollectionFormField {
   required: boolean;
 }
 
-export default function SubmitForm({ collectCode, fields, onSuccess }: SubmitFormProps) {
+interface SelectedUpload {
+  file: File;
+  relativePath: string;
+}
+
+const normalizeRelativePath = (path: string) => path.split('/').filter(Boolean).join('/');
+
+const fileToUpload = (file: File): SelectedUpload => ({
+  file,
+  relativePath: normalizeRelativePath(file.webkitRelativePath || file.name),
+});
+
+const readFileEntry = (entry: FileSystemFileEntry): Promise<SelectedUpload> =>
+  new Promise((resolve, reject) => {
+    entry.file(
+      (file) => resolve({
+        file,
+        relativePath: normalizeRelativePath(entry.fullPath || file.name),
+      }),
+      reject,
+    );
+  });
+
+const readDirectoryEntries = (entry: FileSystemDirectoryEntry): Promise<FileSystemEntry[]> =>
+  new Promise((resolve, reject) => {
+    const reader = entry.createReader();
+    const entries: FileSystemEntry[] = [];
+
+    const readBatch = () => {
+      reader.readEntries((batch) => {
+        if (batch.length === 0) {
+          resolve(entries);
+          return;
+        }
+
+        entries.push(...batch);
+        readBatch();
+      }, reject);
+    };
+
+    readBatch();
+  });
+
+const traverseEntry = async (entry: FileSystemEntry): Promise<SelectedUpload[]> => {
+  if (entry.isFile) {
+    return [await readFileEntry(entry as FileSystemFileEntry)];
+  }
+
+  if (entry.isDirectory) {
+    const children = await readDirectoryEntries(entry as FileSystemDirectoryEntry);
+    const nested = await Promise.all(children.map(traverseEntry));
+    return nested.flat();
+  }
+
+  return [];
+};
+
+const uploadsFromDrop = async (dataTransfer: DataTransfer): Promise<SelectedUpload[]> => {
+  const entries = Array.from(dataTransfer.items)
+    .map((item) => item.webkitGetAsEntry())
+    .filter((entry): entry is FileSystemEntry => Boolean(entry));
+
+  if (entries.length === 0) {
+    return Array.from(dataTransfer.files).map(fileToUpload);
+  }
+
+  const uploads = await Promise.all(entries.map(traverseEntry));
+  return uploads.flat();
+};
+
+export default function SubmitForm({ collectCode, fields, maxFileSize, allowFolder, onSuccess }: SubmitFormProps) {
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<SelectedUpload[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const handleFileSelect = useCallback((selectedFile: File | null) => {
-    setError('');
-    if (selectedFile) {
-      setFile(selectedFile);
-    }
-  }, []);
+  const effectiveMaxSize = maxFileSize > 0 ? maxFileSize : 500 * 1024 * 1024;
+  const effectiveMaxSizeMB = (effectiveMaxSize / 1024 / 1024).toFixed(0);
 
-  const handleDrop = useCallback((e: React.DragEvent) => {
+  const handleFileSelect = useCallback((selectedFiles: FileList | File[]) => {
+    setError('');
+    if (allowFolder) {
+      setFiles(Array.from(selectedFiles).map(fileToUpload));
+    } else {
+      setFiles(selectedFiles.length > 0 ? [fileToUpload(selectedFiles[0])] : []);
+    }
+  }, [allowFolder]);
+
+  const handleDrop = useCallback(async (e: React.DragEvent) => {
     e.preventDefault();
     setDragOver(false);
-    const droppedFile = e.dataTransfer.files[0];
-    if (droppedFile) {
-      handleFileSelect(droppedFile);
+    setError('');
+
+    if (allowFolder) {
+      try {
+        const uploads = await uploadsFromDrop(e.dataTransfer);
+        setFiles(uploads);
+      } catch {
+        setError('读取文件夹失败，请重新选择');
+      }
+      return;
     }
-  }, [handleFileSelect]);
+
+    if (e.dataTransfer.files[0]) {
+      setFiles([fileToUpload(e.dataTransfer.files[0])]);
+    }
+  }, [allowFolder]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!file || fields.some(field => field.required && !fieldValues[field.key]?.trim())) return;
+    if (files.length === 0 || fields.some(field => field.required && !fieldValues[field.key]?.trim())) return;
 
     setError('');
     setUploading(true);
     setProgress(0);
 
     const formData = new FormData();
-    formData.append('file', file);
+    if (allowFolder) {
+      files.forEach(({ file, relativePath }) => {
+        formData.append('files', file, file.name);
+        formData.append('paths', relativePath);
+      });
+    } else {
+      formData.append('file', files[0].file);
+    }
     fields.forEach((field) => {
       formData.append(`field_${field.key}`, fieldValues[field.key]?.trim() || '');
     });
@@ -83,7 +178,7 @@ export default function SubmitForm({ collectCode, fields, onSuccess }: SubmitFor
         xhr.send(formData);
       });
 
-      onSuccess(file.name);
+      onSuccess(allowFolder ? `${files.length} 个文件` : files[0].file.name);
     } catch (err) {
       if (err instanceof ApiError) {
         setError(err.message);
@@ -95,7 +190,7 @@ export default function SubmitForm({ collectCode, fields, onSuccess }: SubmitFor
     }
   };
 
-  const canSubmit = fields.every(field => !field.required || fieldValues[field.key]?.trim()) && file && !uploading;
+  const canSubmit = fields.every(field => !field.required || fieldValues[field.key]?.trim()) && files.length > 0 && !uploading;
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
@@ -116,7 +211,7 @@ export default function SubmitForm({ collectCode, fields, onSuccess }: SubmitFor
       ))}
 
       <div>
-        <label className="block text-sm font-medium text-neutral-700 mb-1.5">文件</label>
+        <label className="block text-sm font-medium text-neutral-700 mb-1.5">{allowFolder ? '文件夹' : '文件'}</label>
         <div
           onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
           onDragLeave={() => setDragOver(false)}
@@ -125,7 +220,7 @@ export default function SubmitForm({ collectCode, fields, onSuccess }: SubmitFor
           className={`border-2 border-dashed rounded-lg p-8 text-center cursor-pointer transition-all duration-150 ${
             dragOver
               ? 'border-neutral-900 bg-neutral-50'
-              : file
+              : files.length > 0
                 ? 'border-neutral-300 bg-neutral-50'
                 : 'border-neutral-200 hover:border-neutral-400 bg-white'
           }`}
@@ -134,26 +229,40 @@ export default function SubmitForm({ collectCode, fields, onSuccess }: SubmitFor
             ref={fileInputRef}
             type="file"
             className="hidden"
-            onChange={(e) => handleFileSelect(e.target.files?.[0] ?? null)}
+            onChange={(e) => e.target.files && handleFileSelect(e.target.files)}
             disabled={uploading}
+            {...(allowFolder ? { webkitdirectory: '', multiple: true, directory: '' } : {})}
           />
 
-          {file ? (
+          {files.length > 0 ? (
             <div className="animate-fade-in">
-              <i className="fa-solid fa-file text-2xl text-neutral-600" />
-              <p className="mt-2 text-sm font-medium text-neutral-900">{file.name}</p>
-              <p className="text-xs text-neutral-500 mt-0.5">
-                {(file.size / 1024 / 1024).toFixed(1)} MB
-              </p>
-              <p className="text-xs text-neutral-500 mt-2 underline">点击更换文件</p>
+              <i className={`fa-solid ${allowFolder ? 'fa-folder-open' : 'fa-file'} text-2xl text-neutral-600`} />
+              {allowFolder ? (
+                <>
+                  <p className="mt-2 text-sm font-medium text-neutral-900">{files.length} 个文件</p>
+                  <p className="text-xs text-neutral-500 mt-0.5">
+                    共 {(files.reduce((sum, item) => sum + item.file.size, 0) / 1024 / 1024).toFixed(1)} MB
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="mt-2 text-sm font-medium text-neutral-900">{files[0].file.name}</p>
+                  <p className="text-xs text-neutral-500 mt-0.5">
+                    {(files[0].file.size / 1024 / 1024).toFixed(1)} MB
+                  </p>
+                </>
+              )}
+              <p className="text-xs text-neutral-500 mt-2 underline">点击更换{allowFolder ? '文件夹' : '文件'}</p>
             </div>
           ) : (
             <div>
               <i className="fa-solid fa-cloud-arrow-up text-2xl text-neutral-300" />
               <p className="mt-3 text-sm text-neutral-600">
-                <span className="font-medium text-neutral-900 underline">点击选择</span> 或将文件拖拽到此处
+                <span className="font-medium text-neutral-900 underline">点击选择</span> 或将{allowFolder ? '文件夹' : '文件'}拖拽到此处
               </p>
-              <p className="text-xs text-neutral-400 mt-1">单个文件，最大 500MB</p>
+              <p className="text-xs text-neutral-400 mt-1">
+                {allowFolder ? '选择文件夹上传所有文件' : '单个文件'}，最大 {effectiveMaxSizeMB}MB
+              </p>
             </div>
           )}
         </div>

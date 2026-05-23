@@ -9,6 +9,7 @@ interface ShareLink {
   id: number;
   code: string;
   path: string;
+  selected_items?: string[] | null;
   has_password: boolean;
   expires_at: string | null;
   enabled: boolean;
@@ -22,6 +23,8 @@ interface CollectionLink {
   target_path: string;
   deadline: string;
   form_fields?: CollectionFormField[];
+  max_file_size: number;
+  allow_folder: boolean;
   enabled: boolean;
   submission_count: number;
   created_at: string;
@@ -134,6 +137,7 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
 function CreateShareDialog({ onClose, onCreated }: { onClose: () => void; onCreated?: () => void }) {
   const [step, setStep] = useState<'path' | 'options'>('path');
   const [selectedPath, setSelectedPath] = useState('/');
+  const [selectedItems, setSelectedItems] = useState<string[]>([]);
   const [password, setPassword] = useState('');
   const [expiresAt, setExpiresAt] = useState('');
   const [creating, setCreating] = useState(false);
@@ -141,8 +145,9 @@ function CreateShareDialog({ onClose, onCreated }: { onClose: () => void; onCrea
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
 
-  const handleSelectPath = (path: string) => {
+  const handleSelectPath = (path: string, items: string[]) => {
     setSelectedPath(path);
+    setSelectedItems(items);
     setStep('options');
   };
 
@@ -151,6 +156,7 @@ function CreateShareDialog({ onClose, onCreated }: { onClose: () => void; onCrea
     setCreating(true);
     try {
       const body: Record<string, unknown> = { path: selectedPath };
+      if (selectedItems.length > 0) body.selected_items = selectedItems;
       if (password.trim()) body.password = password.trim();
       if (expiresAt) body.expires_at = toRFC3339(expiresAt);
 
@@ -200,7 +206,7 @@ function CreateShareDialog({ onClose, onCreated }: { onClose: () => void; onCrea
 
   if (step === 'path') {
     return (
-      <Modal title="选择分享目录" onClose={onClose}>
+      <Modal title="选择分享内容" onClose={onClose}>
         <PathPicker onSelect={handleSelectPath} selectedPath={selectedPath} />
       </Modal>
     );
@@ -210,8 +216,18 @@ function CreateShareDialog({ onClose, onCreated }: { onClose: () => void; onCrea
     <Modal title="分享设置" onClose={onClose}>
       <div className="space-y-4">
         <div>
-          <label className="block text-sm font-medium text-neutral-700 mb-1.5">目录路径</label>
-          <div className="text-sm text-neutral-900 bg-neutral-50 rounded-md px-3 py-2 border border-border font-mono">{selectedPath}</div>
+          <label className="block text-sm font-medium text-neutral-700 mb-1.5">
+            {selectedItems.length > 0 ? '分享内容' : '目录路径'}
+          </label>
+          <div className="text-sm text-neutral-900 bg-neutral-50 rounded-md px-3 py-2 border border-border">
+            <div className="font-mono">{selectedPath}</div>
+            {selectedItems.length > 0 && (
+              <div className="mt-1.5 text-xs text-neutral-500 border-t border-border pt-1.5">
+                <span className="font-medium">{selectedItems.length}</span> 项:
+                <span className="ml-1">{selectedItems.slice(0, 5).join(', ')}{selectedItems.length > 5 ? `...` : ''}</span>
+              </div>
+            )}
+          </div>
         </div>
 
         <div>
@@ -264,12 +280,14 @@ function CreateCollectionDialog({ onClose, onCreated }: { onClose: () => void; o
   const [selectedPath, setSelectedPath] = useState('/');
   const [deadline, setDeadline] = useState('');
   const [formFields, setFormFields] = useState<CollectionFormField[]>([]);
+  const [maxFileSize, setMaxFileSize] = useState(0);
+  const [allowFolder, setAllowFolder] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createdUrl, setCreatedUrl] = useState('');
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
 
-  const handleSelectPath = (path: string) => {
+  const handleSelectPath = (path: string, _items?: string[]) => {
     setSelectedPath(path);
     setStep('options');
   };
@@ -290,6 +308,8 @@ function CreateCollectionDialog({ onClose, onCreated }: { onClose: () => void; o
         target_path: selectedPath,
         deadline: toRFC3339(deadline),
         form_fields: normalizedFields,
+        max_file_size: maxFileSize > 0 ? maxFileSize * 1024 * 1024 : 0,
+        allow_folder: allowFolder,
       });
       setCreatedUrl(`${BASE_URL}/c/${result.code}`);
     } catch (err) {
@@ -349,7 +369,7 @@ function CreateCollectionDialog({ onClose, onCreated }: { onClose: () => void; o
   if (step === 'path') {
     return (
       <Modal title="选择收集目录" onClose={onClose}>
-        <PathPicker onSelect={handleSelectPath} selectedPath={selectedPath} />
+        <PathPicker onSelect={handleSelectPath} selectedPath={selectedPath} allowFileSelection={false} multiple={false} />
       </Modal>
     );
   }
@@ -370,6 +390,29 @@ function CreateCollectionDialog({ onClose, onCreated }: { onClose: () => void; o
             onChange={(e) => setDeadline(e.target.value)}
           />
         </div>
+
+        <div>
+          <label className="block text-sm font-medium text-neutral-700 mb-1.5">
+            最大文件大小 <span className="text-neutral-400 font-normal">(MB，留空使用全局默认值)</span>
+          </label>
+          <input
+            type="number"
+            min="0"
+            value={maxFileSize || ''}
+            onChange={(e) => setMaxFileSize(Number(e.target.value) || 0)}
+            placeholder="使用全局默认值"
+          />
+        </div>
+
+        <label className="flex items-center gap-2 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={allowFolder}
+            onChange={(e) => setAllowFolder(e.target.checked)}
+            className="w-4 h-4 rounded border-neutral-300 text-neutral-900 focus:ring-neutral-900/20"
+          />
+          <span className="text-sm text-neutral-700">允许上传文件夹</span>
+        </label>
 
         <div>
           <div className="flex items-center justify-between mb-2">
@@ -567,6 +610,13 @@ function ShareTable({ links, onRefresh }: { links: ShareLink[]; onRefresh: () =>
               </td>
               <td className="py-3 pr-4 text-neutral-500 tabular-nums">{link.download_count}</td>
               <td className="py-3">
+                <button
+                  onClick={() => copyToClipboard(`${BASE_URL}/s/${link.code}`)}
+                  className="btn-ghost mr-1"
+                  title="复制链接"
+                >
+                  <i className="fa-solid fa-copy mr-1" />复制
+                </button>
                 <button onClick={() => handleDelete(link.id)} className="btn-danger">
                   <i className="fa-solid fa-trash-can mr-1" />删除
                 </button>
@@ -652,6 +702,13 @@ function CollectionTable({ links, onRefresh }: { links: CollectionLink[]; onRefr
                 </td>
                 <td className="py-3 pr-4 text-neutral-500 tabular-nums">{link.submission_count}</td>
                 <td className="py-3">
+                  <button
+                    onClick={(e) => { e.stopPropagation(); copyToClipboard(`${BASE_URL}/c/${link.code}`); }}
+                    className="btn-ghost mr-1"
+                    title="复制链接"
+                  >
+                    <i className="fa-solid fa-copy mr-1" />复制
+                  </button>
                   <button
                     onClick={(e) => { e.stopPropagation(); handleDelete(link.id); }}
                     className="btn-danger"

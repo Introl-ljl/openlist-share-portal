@@ -15,6 +15,7 @@
 
   input[type="text"],
   input[type="password"],
+  input[type="number"],
   input[type="datetime-local"] {
     @apply h-10 w-full rounded-md border border-border bg-white px-3 text-sm
       placeholder:text-neutral-400
