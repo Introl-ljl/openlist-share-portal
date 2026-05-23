@@ -273,6 +273,124 @@ function CreateShareDialog({ onClose, onCreated }: { onClose: () => void; onCrea
   );
 }
 
+// --- Edit Share ---
+
+function EditShareDialog({ share, onClose, onSaved }: { share: ShareLink; onClose: () => void; onSaved?: () => void }) {
+  const [step, setStep] = useState<'options' | 'picker'>('options');
+  const [selectedItems, setSelectedItems] = useState<string[]>(share.selected_items || []);
+  const [password, setPassword] = useState('');
+  const [expiresAt, setExpiresAt] = useState(share.expires_at ? share.expires_at.slice(0, 16) : '');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  const handlePickItems = (_path: string, items: string[]) => {
+    setSelectedItems(items);
+    setStep('options');
+  };
+
+  const handleSave = async () => {
+    setError('');
+    setSaving(true);
+    try {
+      const body: Record<string, unknown> = { selected_items: selectedItems };
+      if (password.trim()) body.password = password.trim();
+      if (expiresAt) {
+        body.expires_at = toRFC3339(expiresAt);
+      } else if (share.expires_at) {
+        body.expires_at = null;
+      }
+      await api.put(`/api/admin/shares/${share.id}`, body);
+      onSaved?.();
+      onClose();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : '保存失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (step === 'picker') {
+    return (
+      <Modal title="重新选择分享内容" onClose={onClose}>
+        <PathPicker
+          onSelect={handlePickItems}
+          selectedPath={share.path}
+          initialSelectedItems={share.selected_items || []}
+        />
+      </Modal>
+    );
+  }
+
+  return (
+    <Modal title="编辑分享" onClose={onClose}>
+      <div className="space-y-4">
+        <div>
+          <label className="block text-sm font-medium text-neutral-700 mb-1.5">目录路径</label>
+          <div className="text-sm text-neutral-900 bg-neutral-50 rounded-md px-3 py-2 border border-border font-mono">{share.path}</div>
+        </div>
+
+        <div>
+          <label className="block text-sm font-medium text-neutral-700 mb-1.5">开放范围</label>
+          <div className="flex items-center justify-between text-sm bg-neutral-50 rounded-md px-3 py-2 border border-border">
+            <div>
+              {selectedItems.length > 0 ? (
+                <>
+                  <span className="text-neutral-900 font-medium">已选 {selectedItems.length} 项</span>
+                  <p className="text-xs text-neutral-500 mt-0.5">
+                    {selectedItems.slice(0, 5).join(', ')}{selectedItems.length > 5 ? ' ...' : ''}
+                  </p>
+                </>
+              ) : (
+                <span className="text-neutral-900 font-medium">全目录</span>
+              )}
+            </div>
+            <button onClick={() => setStep('picker')} className="btn-ghost text-xs h-7 px-2">
+              <i className="fa-solid fa-pen mr-1" />修改
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-sm font-medium text-neutral-700 mb-1.5">
+            密码 <span className="text-neutral-400 font-normal">(留空不修改)</span>
+          </label>
+          <input
+            type="text"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="留空则不修改密码"
+          />
+        </div>
+
+        <div>
+          <label className="block text-sm font-medium text-neutral-700 mb-1.5">
+            过期时间 <span className="text-neutral-400 font-normal">(可选)</span>
+          </label>
+          <input
+            type="datetime-local"
+            value={expiresAt}
+            onChange={(e) => setExpiresAt(e.target.value)}
+          />
+        </div>
+
+        {error && (
+          <div className="flex items-center gap-2 text-sm text-red-600 bg-red-50 border border-red-100 rounded-md px-3 py-2">
+            <i className="fa-solid fa-circle-exclamation text-xs" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        <div className="flex justify-end gap-3 pt-2">
+          <button onClick={onClose} className="btn-ghost">取消</button>
+          <button onClick={handleSave} disabled={saving} className="btn-primary">
+            {saving ? <><i className="fa-solid fa-spinner fa-spin mr-2" />保存中</> : '保存'}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 // --- PLACEHOLDER_CREATE_COLLECTION ---
 
 function CreateCollectionDialog({ onClose, onCreated }: { onClose: () => void; onCreated?: () => void }) {
@@ -537,7 +655,7 @@ function SubmissionsDrawer({ collection, onClose }: { collection: CollectionLink
 
 // --- PLACEHOLDER_TABLES ---
 
-function ShareTable({ links, onRefresh }: { links: ShareLink[]; onRefresh: () => void }) {
+function ShareTable({ links, onRefresh, onEdit }: { links: ShareLink[]; onRefresh: () => void; onEdit: (link: ShareLink) => void }) {
   const [toggling, setToggling] = useState<number | null>(null);
 
   const handleToggle = async (id: number) => {
@@ -589,7 +707,23 @@ function ShareTable({ links, onRefresh }: { links: ShareLink[]; onRefresh: () =>
             <tr key={link.id} className="border-b border-border/50 hover:bg-neutral-50 transition-colors">
               <td className="py-3 pr-4 max-w-[200px]">
                 <p className="truncate font-medium text-neutral-900 font-mono text-xs" title={link.path}>{link.path}</p>
-                <p className="text-xs text-neutral-400 mt-0.5 font-mono">{link.code}</p>
+                <div className="flex items-center gap-1.5 mt-0.5">
+                  <span className="text-xs text-neutral-400 font-mono">{link.code}</span>
+                  <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-medium ${
+                    link.selected_items && link.selected_items.length > 0
+                      ? 'bg-blue-50 text-blue-600'
+                      : 'bg-neutral-100 text-neutral-500'
+                  }`}>
+                    {link.selected_items && link.selected_items.length > 0
+                      ? `已选 ${link.selected_items.length} 项`
+                      : '全目录'}
+                  </span>
+                </div>
+                {link.selected_items && link.selected_items.length > 0 && (
+                  <p className="text-[10px] text-neutral-400 mt-0.5 truncate" title={link.selected_items.join(', ')}>
+                    {link.selected_items.slice(0, 3).join(', ')}{link.selected_items.length > 3 ? ` ...` : ''}
+                  </p>
+                )}
               </td>
               <td className="py-3 pr-4">
                 {link.has_password ? (
@@ -616,6 +750,13 @@ function ShareTable({ links, onRefresh }: { links: ShareLink[]; onRefresh: () =>
                   title="复制链接"
                 >
                   <i className="fa-solid fa-copy mr-1" />复制
+                </button>
+                <button
+                  onClick={() => onEdit(link)}
+                  className="btn-ghost mr-1"
+                  title="编辑"
+                >
+                  <i className="fa-solid fa-pen mr-1" />编辑
                 </button>
                 <button onClick={() => handleDelete(link.id)} className="btn-danger">
                   <i className="fa-solid fa-trash-can mr-1" />删除
@@ -745,6 +886,7 @@ export default function AdminDashboard() {
   const [collectionLinks, setCollectionLinks] = useState<CollectionLink[]>([]);
   const [showCreateShare, setShowCreateShare] = useState(false);
   const [showCreateCollection, setShowCreateCollection] = useState(false);
+  const [editingShare, setEditingShare] = useState<ShareLink | null>(null);
 
   useEffect(() => {
     api.get<MeResponse>('/api/admin/me')
@@ -853,7 +995,7 @@ export default function AdminDashboard() {
                   <i className="fa-solid fa-plus mr-1.5" />创建
                 </button>
               </div>
-              <ShareTable links={shareLinks} onRefresh={loadShares} />
+              <ShareTable links={shareLinks} onRefresh={loadShares} onEdit={setEditingShare} />
             </>
           ) : (
             <>
@@ -873,6 +1015,13 @@ export default function AdminDashboard() {
         <CreateShareDialog
           onClose={() => setShowCreateShare(false)}
           onCreated={loadShares}
+        />
+      )}
+      {editingShare && (
+        <EditShareDialog
+          share={editingShare}
+          onClose={() => setEditingShare(null)}
+          onSaved={loadShares}
         />
       )}
       {showCreateCollection && (

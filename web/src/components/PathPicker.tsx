@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { api, ApiError } from '../api/client';
 
 interface FileItem {
@@ -11,6 +11,7 @@ interface FileItem {
 interface PathPickerProps {
   onSelect: (path: string, selectedItems: string[]) => void;
   selectedPath?: string;
+  initialSelectedItems?: string[];
   allowFileSelection?: boolean;
   multiple?: boolean;
 }
@@ -44,7 +45,7 @@ function getFileIcon(name: string): string {
   return map[ext] || 'fa-file';
 }
 
-export default function PathPicker({ onSelect, selectedPath = '/', allowFileSelection = true, multiple = true }: PathPickerProps) {
+export default function PathPicker({ onSelect, selectedPath = '/', initialSelectedItems, allowFileSelection = true, multiple = true }: PathPickerProps) {
   const [currentPath, setCurrentPath] = useState(selectedPath);
   const [items, setItems] = useState<FileItem[]>([]);
   const [selectedNames, setSelectedNames] = useState<Set<string>>(new Set());
@@ -52,19 +53,23 @@ export default function PathPicker({ onSelect, selectedPath = '/', allowFileSele
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [blockingHint, setBlockingHint] = useState('');
+  const initialApplied = useRef(false);
 
   useEffect(() => {
     setAnySelected(selectedNames.size > 0);
     setBlockingHint('');
   }, [selectedNames]);
 
-  const loadItems = useCallback(async (path: string) => {
+  const loadItems = useCallback(async (path: string, preselect?: string[]) => {
     setLoading(true);
     setError('');
     setSelectedNames(new Set());
     try {
       const result = await api.get<{ content: FileItem[] }>(`/api/admin/files?path=${encodeURIComponent(path)}`);
       setItems(result.content || []);
+      if (preselect && preselect.length > 0) {
+        setSelectedNames(new Set(preselect));
+      }
     } catch (err) {
       if (err instanceof ApiError) {
         setError(err.message);
@@ -78,7 +83,13 @@ export default function PathPicker({ onSelect, selectedPath = '/', allowFileSele
   }, []);
 
   useEffect(() => {
-    loadItems(currentPath);
+    if (!initialApplied.current && initialSelectedItems && initialSelectedItems.length > 0) {
+      initialApplied.current = true;
+      loadItems(currentPath, initialSelectedItems);
+    } else {
+      if (!initialApplied.current) initialApplied.current = true;
+      loadItems(currentPath);
+    }
   }, [currentPath, loadItems]);
 
   const pathSegments = currentPath.split('/').filter(Boolean);

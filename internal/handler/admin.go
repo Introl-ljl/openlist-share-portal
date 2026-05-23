@@ -22,9 +22,10 @@ type createShareRequest struct {
 }
 
 type updateShareRequest struct {
-	Path      *string      `json:"path"`
-	Password  *string      `json:"password"`
-	ExpiresAt optionalTime `json:"expires_at"`
+	Path          *string   `json:"path"`
+	SelectedItems *[]string `json:"selected_items"`
+	Password      *string   `json:"password"`
+	ExpiresAt     optionalTime `json:"expires_at"`
 }
 
 type optionalTime struct {
@@ -124,6 +125,9 @@ func (h *Handler) UpdateShare(c *gin.Context) {
 	updates := map[string]interface{}{}
 	if req.Path != nil {
 		updates["path"] = *req.Path
+	}
+	if req.SelectedItems != nil {
+		updates["selected_items"] = model.StringList(*req.SelectedItems)
 	}
 	if req.Password != nil {
 		if *req.Password == "" {
