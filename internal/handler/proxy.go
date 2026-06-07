@@ -34,6 +34,7 @@ func (h *Handler) ProxyDownload(c *gin.Context) {
 	}
 
 	if share.ExpiresAt != nil && share.ExpiresAt.Before(time.Now()) {
+		h.DB.Model(&share).Update("enabled", false)
 		c.JSON(http.StatusGone, gin.H{"code": 410, "message": "share has expired"})
 		return
 	}

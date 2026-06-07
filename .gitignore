@@ -6,6 +6,8 @@ web/node_modules/
 
 # Build output
 web/dist/
+web/coverage/
+coverage/
 
 # Database
 *.db

@@ -19,18 +19,43 @@ type createShareRequest struct {
 	SelectedItems []string   `json:"selected_items"`
 	Password      string     `json:"password"`
 	ExpiresAt     *time.Time `json:"expires_at"`
+	MaxVisitCount *int64     `json:"max_visit_count"`
 }
 
 type updateShareRequest struct {
-	Path          *string   `json:"path"`
-	SelectedItems *[]string `json:"selected_items"`
-	Password      *string   `json:"password"`
-	ExpiresAt     optionalTime `json:"expires_at"`
+	Path          *string        `json:"path"`
+	SelectedItems *[]string      `json:"selected_items"`
+	Password      *string        `json:"password"`
+	ExpiresAt     optionalTime   `json:"expires_at"`
+	MaxVisitCount optionalInt64  `json:"max_visit_count"`
 }
 
 type optionalTime struct {
 	Value *time.Time
 	Set   bool
+}
+
+type optionalInt64 struct {
+	Value *int64
+	Set   bool
+}
+
+func (t *optionalInt64) UnmarshalJSON(data []byte) error {
+	t.Set = true
+	if string(data) == "null" {
+		t.Value = nil
+		return nil
+	}
+	var value int64
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	if value <= 0 {
+		t.Value = nil
+	} else {
+		t.Value = &value
+	}
+	return nil
 }
 
 func (t *optionalTime) UnmarshalJSON(data []byte) error {
@@ -83,6 +108,7 @@ func (h *Handler) CreateShare(c *gin.Context) {
 		Path:          req.Path,
 		SelectedItems: req.SelectedItems,
 		ExpiresAt:     req.ExpiresAt,
+		MaxVisitCount: req.MaxVisitCount,
 		Enabled:       true,
 	}
 
@@ -142,13 +168,26 @@ func (h *Handler) UpdateShare(c *gin.Context) {
 	if req.ExpiresAt.Set {
 		updates["expires_at"] = req.ExpiresAt.Value
 	}
+	if req.MaxVisitCount.Set {
+		updates["max_visit_count"] = req.MaxVisitCount.Value
+	}
 
 	if err := h.DB.Model(&share).Updates(updates).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "failed to update share"})
 		return
 	}
 
-	h.DB.First(&share, id)
+	// Auto-re-enable if all disabling conditions are resolved
+	if !share.Enabled {
+		h.DB.First(&share, id)
+		if !isDisabledByCondition(share) {
+			share.Enabled = true
+			h.DB.Model(&share).Update("enabled", true)
+		}
+	} else {
+		h.DB.First(&share, id)
+	}
+
 	c.JSON(http.StatusOK, gin.H{"code": 200, "message": "success", "data": share})
 }
 
@@ -180,6 +219,19 @@ func (h *Handler) ToggleShare(c *gin.Context) {
 		return
 	}
 
+	// If trying to enable, check for disabling conditions
+	if !share.Enabled {
+		reasons := shareDisabledReasons(share)
+		if len(reasons) > 0 {
+			msg := reasons[0]
+			for _, r := range reasons[1:] {
+				msg += "；" + r
+			}
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": msg, "reasons": reasons})
+			return
+		}
+	}
+
 	share.Enabled = !share.Enabled
 	h.DB.Save(&share)
 
@@ -200,15 +252,35 @@ func (h *Handler) ShareStats(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"code": 200, "message": "success", "data": gin.H{
-		"id":             share.ID,
-		"code":           share.Code,
-		"path":           share.Path,
-		"download_count": share.DownloadCount,
-		"enabled":        share.Enabled,
-		"expires_at":     share.ExpiresAt,
-		"created_at":     share.CreatedAt,
-		"has_password":   share.PasswordHash != "",
+		"id":              share.ID,
+		"code":            share.Code,
+		"path":            share.Path,
+		"download_count":  share.DownloadCount,
+		"visit_count":     share.VisitCount,
+		"max_visit_count": share.MaxVisitCount,
+		"enabled":         share.Enabled,
+		"expires_at":      share.ExpiresAt,
+		"created_at":      share.CreatedAt,
+		"has_password":    share.PasswordHash != "",
 	}})
+}
+
+// shareDisabledReasons returns a list of reasons why a share cannot be enabled.
+// Empty slice means the share can be safely enabled.
+func shareDisabledReasons(share model.ShareLink) []string {
+	var reasons []string
+	if share.MaxVisitCount != nil && share.VisitCount >= *share.MaxVisitCount {
+		reasons = append(reasons, "访问次数已达上限，请先修改访问次数限制")
+	}
+	if share.ExpiresAt != nil && share.ExpiresAt.Before(time.Now()) {
+		reasons = append(reasons, "分享已过期，请先修改过期时间")
+	}
+	return reasons
+}
+
+// isDisabledByCondition returns true if any disabling condition applies.
+func isDisabledByCondition(share model.ShareLink) bool {
+	return len(shareDisabledReasons(share)) > 0
 }
 
 // --- Collections CRUD ---

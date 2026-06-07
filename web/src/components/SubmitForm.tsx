@@ -196,11 +196,12 @@ export default function SubmitForm({ collectCode, fields, maxFileSize, allowFold
     <form onSubmit={handleSubmit} className="space-y-5">
       {fields.map((field) => (
         <div key={field.key}>
-          <label className="block text-sm font-medium text-neutral-700 mb-1.5">
+          <label htmlFor={`field_${field.key}`} className="block text-sm font-medium text-neutral-700 mb-1.5">
             {field.label}
             {!field.required && <span className="text-neutral-400 font-normal ml-1">(可选)</span>}
           </label>
           <input
+            id={`field_${field.key}`}
             type="text"
             value={fieldValues[field.key] || ''}
             onChange={(e) => setFieldValues(prev => ({ ...prev, [field.key]: e.target.value }))}
@@ -211,7 +212,7 @@ export default function SubmitForm({ collectCode, fields, maxFileSize, allowFold
       ))}
 
       <div>
-        <label className="block text-sm font-medium text-neutral-700 mb-1.5">{allowFolder ? '文件夹' : '文件'}</label>
+        <label htmlFor="collection-upload" className="block text-sm font-medium text-neutral-700 mb-1.5">{allowFolder ? '文件夹' : '文件'}</label>
         <div
           onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
           onDragLeave={() => setDragOver(false)}
@@ -226,6 +227,7 @@ export default function SubmitForm({ collectCode, fields, maxFileSize, allowFold
           }`}
         >
           <input
+            id="collection-upload"
             ref={fileInputRef}
             type="file"
             className="hidden"

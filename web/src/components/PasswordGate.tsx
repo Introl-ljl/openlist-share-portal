@@ -45,8 +45,9 @@ export default function PasswordGate({ shareCode, onVerified }: PasswordGateProp
 
         <form onSubmit={handleSubmit} className="card p-6 space-y-4">
           <div>
-            <label className="block text-sm font-medium text-neutral-700 mb-1.5">密码</label>
+            <label htmlFor="share-password" className="block text-sm font-medium text-neutral-700 mb-1.5">密码</label>
             <input
+              id="share-password"
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}

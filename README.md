@@ -5,10 +5,10 @@ A standalone external web interface for [OpenList](https://github.com/introl/Ope
 ## Quick Start
 
 ```bash
-docker-compose up
+docker compose up
 ```
 
-This starts both OpenList (port 5244) and ext-web (port 8080). The admin panel is available at `http://localhost:8080`.
+This starts both OpenList (port 5244) and ext-web (port 5245). The admin panel is available at `http://localhost:5245`.
 
 ## Architecture
 
@@ -49,7 +49,7 @@ This starts both OpenList (port 5244) and ext-web (port 8080). The admin panel i
 
 ### Prerequisites
 
-- Go 1.22+
+- Go 1.24+
 - Node.js 20+
 
 ### Setup
@@ -73,3 +73,19 @@ cd web && npm run build
 # Build backend (embeds web/dist)
 cd .. && go build -o ext-web .
 ```
+
+### Testing
+
+```bash
+# Backend
+go test ./...
+
+# Frontend
+cd web
+npm run test
+npm run test:coverage
+```
+
+## License
+
+OpenList External Web is released under the MIT License. See [LICENSE](LICENSE).

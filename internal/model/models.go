@@ -17,6 +17,8 @@ type ShareLink struct {
 	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
 	Enabled       bool       `gorm:"default:true" json:"enabled"`
 	DownloadCount int64      `gorm:"default:0" json:"download_count"`
+	VisitCount    int64      `gorm:"default:0" json:"visit_count"`
+	MaxVisitCount *int64     `gorm:"default:null" json:"max_visit_count,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`
 }
 

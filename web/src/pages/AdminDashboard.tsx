@@ -14,6 +14,8 @@ interface ShareLink {
   expires_at: string | null;
   enabled: boolean;
   download_count: number;
+  visit_count: number;
+  max_visit_count: number | null;
   created_at: string;
 }
 
@@ -140,6 +142,7 @@ function CreateShareDialog({ onClose, onCreated }: { onClose: () => void; onCrea
   const [selectedItems, setSelectedItems] = useState<string[]>([]);
   const [password, setPassword] = useState('');
   const [expiresAt, setExpiresAt] = useState('');
+  const [maxVisitCount, setMaxVisitCount] = useState('');
   const [creating, setCreating] = useState(false);
   const [createdUrl, setCreatedUrl] = useState('');
   const [copied, setCopied] = useState(false);
@@ -159,6 +162,7 @@ function CreateShareDialog({ onClose, onCreated }: { onClose: () => void; onCrea
       if (selectedItems.length > 0) body.selected_items = selectedItems;
       if (password.trim()) body.password = password.trim();
       if (expiresAt) body.expires_at = toRFC3339(expiresAt);
+      if (maxVisitCount) body.max_visit_count = parseInt(maxVisitCount, 10);
 
       const result = await api.post<{ code: string }>('/api/admin/shares', body);
       setCreatedUrl(`${BASE_URL}/s/${result.code}`);
@@ -242,7 +246,7 @@ function CreateShareDialog({ onClose, onCreated }: { onClose: () => void; onCrea
           />
         </div>
 
-        <div>
+          <div>
           <label className="block text-sm font-medium text-neutral-700 mb-1.5">
             过期时间 <span className="text-neutral-400 font-normal">(可选)</span>
           </label>
@@ -250,6 +254,19 @@ function CreateShareDialog({ onClose, onCreated }: { onClose: () => void; onCrea
             type="datetime-local"
             value={expiresAt}
             onChange={(e) => setExpiresAt(e.target.value)}
+          />
+        </div>
+
+        <div>
+          <label className="block text-sm font-medium text-neutral-700 mb-1.5">
+            访问次数限制 <span className="text-neutral-400 font-normal">(可选)</span>
+          </label>
+          <input
+            type="number"
+            min="1"
+            value={maxVisitCount}
+            onChange={(e) => setMaxVisitCount(e.target.value)}
+            placeholder="留空则不限制"
           />
         </div>
 
@@ -280,6 +297,7 @@ function EditShareDialog({ share, onClose, onSaved }: { share: ShareLink; onClos
   const [selectedItems, setSelectedItems] = useState<string[]>(share.selected_items || []);
   const [password, setPassword] = useState('');
   const [expiresAt, setExpiresAt] = useState(share.expires_at ? share.expires_at.slice(0, 16) : '');
+  const [maxVisitCount, setMaxVisitCount] = useState(share.max_visit_count ? String(share.max_visit_count) : '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -298,6 +316,11 @@ function EditShareDialog({ share, onClose, onSaved }: { share: ShareLink; onClos
         body.expires_at = toRFC3339(expiresAt);
       } else if (share.expires_at) {
         body.expires_at = null;
+      }
+      if (maxVisitCount) {
+        body.max_visit_count = parseInt(maxVisitCount, 10);
+      } else {
+        body.max_visit_count = null;
       }
       await api.put(`/api/admin/shares/${share.id}`, body);
       onSaved?.();
@@ -371,6 +394,176 @@ function EditShareDialog({ share, onClose, onSaved }: { share: ShareLink; onClos
             value={expiresAt}
             onChange={(e) => setExpiresAt(e.target.value)}
           />
+        </div>
+
+        <div>
+          <label className="block text-sm font-medium text-neutral-700 mb-1.5">
+            访问次数限制 <span className="text-neutral-400 font-normal">(可选)</span>
+          </label>
+          <input
+            type="number"
+            min="1"
+            value={maxVisitCount}
+            onChange={(e) => setMaxVisitCount(e.target.value)}
+            placeholder="留空则不限制"
+          />
+          <p className="text-xs text-neutral-400 mt-1">
+            已访问 <span className="font-mono font-medium text-neutral-600">{share.visit_count}</span> 次
+            {share.max_visit_count != null && (
+              <span> / 上限 <span className="font-mono font-medium text-neutral-600">{share.max_visit_count}</span></span>
+            )}
+            {!share.enabled && share.max_visit_count != null && share.visit_count >= share.max_visit_count && (
+              <span className="text-amber-600 ml-2">已达上限，请修改限制后重新启用</span>
+            )}
+          </p>
+        </div>
+
+        {error && (
+          <div className="flex items-center gap-2 text-sm text-red-600 bg-red-50 border border-red-100 rounded-md px-3 py-2">
+            <i className="fa-solid fa-circle-exclamation text-xs" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        <div className="flex justify-end gap-3 pt-2">
+          <button onClick={onClose} className="btn-ghost">取消</button>
+          <button onClick={handleSave} disabled={saving} className="btn-primary">
+            {saving ? <><i className="fa-solid fa-spinner fa-spin mr-2" />保存中</> : '保存'}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+// --- Edit Collection ---
+
+function EditCollectionDialog({ collection, onClose, onSaved }: { collection: CollectionLink; onClose: () => void; onSaved?: () => void }) {
+  const [deadline, setDeadline] = useState(collection.deadline ? collection.deadline.slice(0, 16) : '');
+  const [formFields, setFormFields] = useState<CollectionFormField[]>(collection.form_fields || []);
+  const [maxFileSize, setMaxFileSize] = useState(collection.max_file_size > 0 ? Math.round(collection.max_file_size / (1024 * 1024)) : 0);
+  const [allowFolder, setAllowFolder] = useState(collection.allow_folder);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  const updateFormField = (index: number, patch: Partial<CollectionFormField>) => {
+    setFormFields(prev => prev.map((field, i) => i === index ? { ...field, ...patch } : field));
+  };
+
+  const addFormField = () => {
+    setFormFields(prev => [...prev, { key: `field_${prev.length + 1}`, label: '', required: true }]);
+  };
+
+  const removeFormField = (index: number) => {
+    setFormFields(prev => prev.filter((_, i) => i !== index));
+  };
+
+  const handleSave = async () => {
+    const normalizedFields = formFields
+      .map((field, index) => ({
+        key: makeFieldKey(field.key || field.label, index),
+        label: field.label.trim(),
+        required: field.required,
+      }))
+      .filter(field => field.label);
+    setError('');
+    setSaving(true);
+    try {
+      const body: Record<string, unknown> = {};
+      if (deadline) {
+        body.deadline = toRFC3339(deadline);
+      } else if (collection.deadline) {
+        body.deadline = null;
+      }
+      body.form_fields = normalizedFields;
+      body.max_file_size = maxFileSize > 0 ? maxFileSize * 1024 * 1024 : 0;
+      body.allow_folder = allowFolder;
+
+      await api.put(`/api/admin/collections/${collection.id}`, body);
+      onSaved?.();
+      onClose();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : '保存失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal title="编辑收集" onClose={onClose}>
+      <div className="space-y-4">
+        <div>
+          <label className="block text-sm font-medium text-neutral-700 mb-1.5">目标目录</label>
+          <div className="text-sm text-neutral-900 bg-neutral-50 rounded-md px-3 py-2 border border-border font-mono">{collection.target_path}</div>
+        </div>
+
+        <div>
+          <label className="block text-sm font-medium text-neutral-700 mb-1.5">截止时间</label>
+          <input
+            type="datetime-local"
+            value={deadline}
+            onChange={(e) => setDeadline(e.target.value)}
+          />
+        </div>
+
+        <div>
+          <label className="block text-sm font-medium text-neutral-700 mb-1.5">
+            最大文件大小 <span className="text-neutral-400 font-normal">(MB，0 使用全局默认值)</span>
+          </label>
+          <input
+            type="number"
+            min="0"
+            value={maxFileSize || ''}
+            onChange={(e) => setMaxFileSize(Number(e.target.value) || 0)}
+            placeholder="使用全局默认值"
+          />
+        </div>
+
+        <label className="flex items-center gap-2 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={allowFolder}
+            onChange={(e) => setAllowFolder(e.target.checked)}
+            className="w-4 h-4 rounded border-neutral-300 text-neutral-900 focus:ring-neutral-900/20"
+          />
+          <span className="text-sm text-neutral-700">允许上传文件夹</span>
+        </label>
+
+        <div>
+          <div className="flex items-center justify-between mb-2">
+            <label className="block text-sm font-medium text-neutral-700">填写信息</label>
+            <button type="button" onClick={addFormField} className="btn-ghost text-xs h-7 px-2">
+              <i className="fa-solid fa-plus mr-1" />添加字段
+            </button>
+          </div>
+          <div className="space-y-2">
+            {formFields.length === 0 && (
+              <p className="text-sm text-neutral-400 bg-neutral-50 rounded-md px-3 py-2 border border-border">不需要填写额外信息</p>
+            )}
+            {formFields.map((field, index) => (
+              <div key={index} className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={field.label}
+                  onChange={(e) => updateFormField(index, { label: e.target.value, key: makeFieldKey(e.target.value, index) })}
+                  placeholder="字段名称"
+                  className="flex-1"
+                />
+                <label className="flex items-center gap-1.5 text-sm text-neutral-600 whitespace-nowrap cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={field.required}
+                    onChange={(e) => updateFormField(index, { required: e.target.checked })}
+                    className="w-4 h-4 rounded border-neutral-300 text-neutral-900 focus:ring-neutral-900/20"
+                  />
+                  必填
+                </label>
+                <button type="button" onClick={() => removeFormField(index)} className="btn-danger h-8 px-2">
+                  <i className="fa-solid fa-trash-can" />
+                </button>
+              </div>
+            ))}
+          </div>
         </div>
 
         {error && (
@@ -657,14 +850,17 @@ function SubmissionsDrawer({ collection, onClose }: { collection: CollectionLink
 
 function ShareTable({ links, onRefresh, onEdit }: { links: ShareLink[]; onRefresh: () => void; onEdit: (link: ShareLink) => void }) {
   const [toggling, setToggling] = useState<number | null>(null);
+  const [toggleError, setToggleError] = useState<string | null>(null);
 
   const handleToggle = async (id: number) => {
     setToggling(id);
+    setToggleError(null);
     try {
       await api.post(`/api/admin/shares/${id}/toggle`);
       onRefresh();
-    } catch {
-      // ignore
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : '操作失败';
+      setToggleError(msg);
     } finally {
       setToggling(null);
     }
@@ -699,10 +895,24 @@ function ShareTable({ links, onRefresh, onEdit }: { links: ShareLink[]; onRefres
             <th className="pb-3 pr-4 font-medium text-neutral-500 text-xs uppercase tracking-wider">过期</th>
             <th className="pb-3 pr-4 font-medium text-neutral-500 text-xs uppercase tracking-wider">状态</th>
             <th className="pb-3 pr-4 font-medium text-neutral-500 text-xs uppercase tracking-wider">下载</th>
+            <th className="pb-3 pr-4 font-medium text-neutral-500 text-xs uppercase tracking-wider">访问</th>
             <th className="pb-3 font-medium text-neutral-500 text-xs uppercase tracking-wider">操作</th>
           </tr>
         </thead>
         <tbody>
+          {toggleError && (
+            <tr>
+              <td colSpan={7} className="py-2">
+                <div className="flex items-center gap-2 text-sm text-red-600 bg-red-50 border border-red-100 rounded-md px-3 py-2">
+                  <i className="fa-solid fa-circle-exclamation text-xs" />
+                  <span>{toggleError}</span>
+                  <button onClick={() => setToggleError(null)} className="ml-auto text-red-400 hover:text-red-600">
+                    <i className="fa-solid fa-xmark" />
+                  </button>
+                </div>
+              </td>
+            </tr>
+          )}
           {links.map((link) => (
             <tr key={link.id} className="border-b border-border/50 hover:bg-neutral-50 transition-colors">
               <td className="py-3 pr-4 max-w-[200px]">
@@ -743,6 +953,13 @@ function ShareTable({ links, onRefresh, onEdit }: { links: ShareLink[]; onRefres
                 </button>
               </td>
               <td className="py-3 pr-4 text-neutral-500 tabular-nums">{link.download_count}</td>
+              <td className="py-3 pr-4 text-neutral-500 tabular-nums">
+                {link.max_visit_count != null
+                  ? `${link.visit_count} / ${link.max_visit_count}`
+                  : link.visit_count > 0
+                    ? link.visit_count
+                    : '-'}
+              </td>
               <td className="py-3">
                 <button
                   onClick={() => copyToClipboard(`${BASE_URL}/s/${link.code}`)}
@@ -772,7 +989,7 @@ function ShareTable({ links, onRefresh, onEdit }: { links: ShareLink[]; onRefres
 
 // --- PLACEHOLDER_COLLECTION_TABLE ---
 
-function CollectionTable({ links, onRefresh }: { links: CollectionLink[]; onRefresh: () => void }) {
+function CollectionTable({ links, onRefresh, onEdit }: { links: CollectionLink[]; onRefresh: () => void; onEdit: (link: CollectionLink) => void }) {
   const [toggling, setToggling] = useState<number | null>(null);
   const [selectedCollection, setSelectedCollection] = useState<CollectionLink | null>(null);
 
@@ -851,6 +1068,13 @@ function CollectionTable({ links, onRefresh }: { links: CollectionLink[]; onRefr
                     <i className="fa-solid fa-copy mr-1" />复制
                   </button>
                   <button
+                    onClick={(e) => { e.stopPropagation(); onEdit(link); }}
+                    className="btn-ghost mr-1"
+                    title="编辑"
+                  >
+                    <i className="fa-solid fa-pen mr-1" />编辑
+                  </button>
+                  <button
                     onClick={(e) => { e.stopPropagation(); handleDelete(link.id); }}
                     className="btn-danger"
                   >
@@ -887,6 +1111,7 @@ export default function AdminDashboard() {
   const [showCreateShare, setShowCreateShare] = useState(false);
   const [showCreateCollection, setShowCreateCollection] = useState(false);
   const [editingShare, setEditingShare] = useState<ShareLink | null>(null);
+  const [editingCollection, setEditingCollection] = useState<CollectionLink | null>(null);
 
   useEffect(() => {
     api.get<MeResponse>('/api/admin/me')
@@ -1005,7 +1230,7 @@ export default function AdminDashboard() {
                   <i className="fa-solid fa-plus mr-1.5" />创建
                 </button>
               </div>
-              <CollectionTable links={collectionLinks} onRefresh={loadCollections} />
+              <CollectionTable links={collectionLinks} onRefresh={loadCollections} onEdit={setEditingCollection} />
             </>
           )}
         </div>
@@ -1028,6 +1253,13 @@ export default function AdminDashboard() {
         <CreateCollectionDialog
           onClose={() => setShowCreateCollection(false)}
           onCreated={loadCollections}
+        />
+      )}
+      {editingCollection && (
+        <EditCollectionDialog
+          collection={editingCollection}
+          onClose={() => setEditingCollection(null)}
+          onSaved={loadCollections}
         />
       )}
     </div>

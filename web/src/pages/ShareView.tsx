@@ -12,6 +12,8 @@ interface ShareInfo {
   enabled: boolean;
   expired: boolean;
   token?: string;
+  visit_count: number;
+  max_visit_count: number | null;
 }
 
 interface FileEntry {
@@ -26,6 +28,7 @@ type PageState =
   | { type: 'error'; message: string }
   | { type: 'password_gate' }
   | { type: 'expired' }
+  | { type: 'disabled' }
   | { type: 'browser'; files: FileEntry[]; name: string };
 
 export default function ShareView() {
@@ -64,12 +67,17 @@ export default function ShareView() {
 
         if (info.expired) {
           setPageState({ type: 'expired' });
+        } else if (!info.enabled) {
+          if (info.token) {
+            setToken(info.token);
+            setPageState({ type: 'browser', files: [], name: info.path });
+          } else {
+            setPageState({ type: 'disabled' });
+          }
         } else if (info.has_password) {
           setPageState({ type: 'password_gate' });
-        } else if (info.token) {
-          setToken(info.token);
-          setPageState({ type: 'browser', files: [], name: info.path });
         } else {
+          setToken(info.token!);
           setPageState({ type: 'browser', files: [], name: info.path });
         }
       })
@@ -169,6 +177,20 @@ export default function ShareView() {
           </div>
           <h2 className="text-lg font-semibold text-neutral-900">已过期</h2>
           <p className="mt-1.5 text-sm text-neutral-500">此分享链接已过期，无法访问</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (pageState.type === 'disabled') {
+    return (
+      <div className="min-h-screen flex items-center justify-center px-4">
+        <div className="text-center animate-fade-in">
+          <div className="w-14 h-14 mx-auto rounded-full bg-neutral-100 flex items-center justify-center mb-4">
+            <i className="fa-solid fa-ban text-lg text-neutral-600" />
+          </div>
+          <h2 className="text-lg font-semibold text-neutral-900">已禁用</h2>
+          <p className="mt-1.5 text-sm text-neutral-500">此分享链接已被禁用，无法访问</p>
         </div>
       </div>
     );

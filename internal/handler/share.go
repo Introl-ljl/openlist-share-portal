@@ -9,6 +9,7 @@ import (
 	"github.com/introl/openlist-ext-web/internal/model"
 	"github.com/introl/openlist-ext-web/internal/openlist"
 	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
 )
 
 // GetShare handles GET /api/share/:code — returns share metadata.
@@ -23,17 +24,35 @@ func (h *Handler) GetShare(c *gin.Context) {
 	hasPassword := share.PasswordHash != ""
 	expired := share.ExpiresAt != nil && share.ExpiresAt.Before(time.Now())
 
+	// Auto-disable if expired
+	if expired && share.Enabled {
+		share.Enabled = false
+		h.DB.Model(&share).Update("enabled", false)
+	}
+
 	resp := gin.H{
-		"path":           share.Path,
-		"selected_items": share.SelectedItems,
-		"has_password":   hasPassword,
-		"enabled":        share.Enabled && !expired,
-		"expired":        expired,
+		"path":            share.Path,
+		"selected_items":  share.SelectedItems,
+		"has_password":    hasPassword,
+		"enabled":         share.Enabled,
+		"expired":         expired,
+		"visit_count":     share.VisitCount,
+		"max_visit_count": share.MaxVisitCount,
 	}
 
 	if !hasPassword && share.Enabled && !expired {
-		token := h.TempTokenMgr.Create(share.Code, share.Path, share.SelectedItems, 15*time.Minute)
-		resp["token"] = token
+		allowed, err := h.consumeShareVisit(&share)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "failed to record visit"})
+			return
+		}
+		resp["visit_count"] = share.VisitCount
+		if !allowed {
+			resp["enabled"] = false
+		} else {
+			token := h.TempTokenMgr.Create(share.Code, share.Path, share.SelectedItems, 15*time.Minute)
+			resp["token"] = token
+		}
 	}
 
 	c.JSON(http.StatusOK, gin.H{"code": 200, "message": "success", "data": resp})
@@ -58,6 +77,7 @@ func (h *Handler) VerifyShare(c *gin.Context) {
 	}
 
 	if share.ExpiresAt != nil && share.ExpiresAt.Before(time.Now()) {
+		h.DB.Model(&share).Update("enabled", false)
 		c.JSON(http.StatusGone, gin.H{"code": 410, "message": "share has expired"})
 		return
 	}
@@ -73,8 +93,33 @@ func (h *Handler) VerifyShare(c *gin.Context) {
 		return
 	}
 
+	allowed, err := h.consumeShareVisit(&share)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": "failed to record visit"})
+		return
+	}
+	if !allowed {
+		c.JSON(http.StatusForbidden, gin.H{"code": 403, "message": "share is disabled"})
+		return
+	}
+
 	token := h.TempTokenMgr.Create(share.Code, share.Path, share.SelectedItems, 15*time.Minute)
 	c.JSON(http.StatusOK, gin.H{"code": 200, "message": "success", "data": gin.H{"token": token}})
+}
+
+func (h *Handler) consumeShareVisit(share *model.ShareLink) (bool, error) {
+	result := h.DB.Model(&model.ShareLink{}).
+		Where("id = ? AND (max_visit_count IS NULL OR visit_count < max_visit_count)", share.ID).
+		UpdateColumn("visit_count", gorm.Expr("visit_count + 1"))
+	if result.Error != nil {
+		return false, result.Error
+	}
+
+	if err := h.DB.First(share, share.ID).Error; err != nil {
+		return false, err
+	}
+
+	return result.RowsAffected > 0, nil
 }
 
 // ListShareFiles handles GET /api/share/:code/files?token=...&path=...
@@ -99,6 +144,7 @@ func (h *Handler) ListShareFiles(c *gin.Context) {
 	}
 
 	if share.ExpiresAt != nil && share.ExpiresAt.Before(time.Now()) {
+		h.DB.Model(&share).Update("enabled", false)
 		c.JSON(http.StatusGone, gin.H{"code": 410, "message": "share has expired"})
 		return
 	}
@@ -162,6 +208,7 @@ func (h *Handler) GetShareFile(c *gin.Context) {
 	}
 
 	if share.ExpiresAt != nil && share.ExpiresAt.Before(time.Now()) {
+		h.DB.Model(&share).Update("enabled", false)
 		c.JSON(http.StatusGone, gin.H{"code": 410, "message": "share has expired"})
 		return
 	}
